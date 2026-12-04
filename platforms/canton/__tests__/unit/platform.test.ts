@@ -12,7 +12,8 @@ import { readMainPackageIdOfDar } from "../fixtures/damlArchive.js";
 // Copy of wormhole-nativetokentransfers canton/dars/wormhole-core-0.13.0.dar (sha256 7418198d...).
 // CANTON_CORE_DAR overrides it with a local build.
 const CORE_DAR_PATH =
-  process.env["CANTON_CORE_DAR"] ?? new URL("../fixtures/wormhole-core-0.13.0.dar", import.meta.url);
+  process.env["CANTON_CORE_DAR"] ??
+  new URL("../fixtures/wormhole-core-0.13.0.dar", import.meta.url);
 
 const OWNER = `alice::1220${"ab".repeat(32)}`;
 const ADMIN = `token-admin::1220${"ef".repeat(32)}`;

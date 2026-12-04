@@ -88,11 +88,7 @@ describe("record layouts against recorded blobs", () => {
       "4294967296",
       /messageFeeGovernanceTimestampSeconds: expected 0 to 4294967295, got 4294967296/,
     ],
-    [
-      "negative",
-      "-1",
-      /messageFeeGovernanceTimestampSeconds: expected 0 to 4294967295, got -1/,
-    ],
+    ["negative", "-1", /messageFeeGovernanceTimestampSeconds: expected 0 to 4294967295, got -1/],
   ];
   it.each(malformedGovernanceTimestamps)(
     "rejects a message fee governance timestamp that is %s",

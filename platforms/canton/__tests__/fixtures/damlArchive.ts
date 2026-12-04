@@ -26,7 +26,11 @@ function findEndOfCentralDirectory(dar: Buffer): number {
     0,
     dar.length - ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH - ZIP_COMMENT_MAX_LENGTH,
   );
-  for (let offset = dar.length - ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH; offset >= lowestOffset; offset--)
+  for (
+    let offset = dar.length - ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH;
+    offset >= lowestOffset;
+    offset--
+  )
     if (dar.readUInt32LE(offset) === ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE) return offset;
   throw new Error("The DAR has no zip end-of-central-directory record");
 }
@@ -83,7 +87,9 @@ function readMainDalfPath(manifest: string): string {
   }
   const mainDalfLines = attributes.filter((attribute) => attribute.startsWith("Main-Dalf: "));
   if (mainDalfLines.length !== 1)
-    throw new Error(`The DAR manifest has ${mainDalfLines.length} Main-Dalf attributes; expected one`);
+    throw new Error(
+      `The DAR manifest has ${mainDalfLines.length} Main-Dalf attributes; expected one`,
+    );
   return mainDalfLines[0]!.slice("Main-Dalf: ".length);
 }
 
@@ -146,6 +152,8 @@ export function readMainPackageIdOfDar(dar: Buffer): string {
   if (!mainDalf) throw new Error(`The DAR has no entry ${mainDalfPath}, its Main-Dalf`);
   const packageId = readArchivePackageId(mainDalf);
   if (!mainDalfPath.endsWith(`-${packageId}.dalf`))
-    throw new Error(`The Main-Dalf path ${mainDalfPath} does not end with its package id ${packageId}`);
+    throw new Error(
+      `The Main-Dalf path ${mainDalfPath} does not end with its package id ${packageId}`,
+    );
   return packageId;
 }

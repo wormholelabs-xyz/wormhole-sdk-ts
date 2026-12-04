@@ -602,7 +602,10 @@ describe("registerEmitter", () => {
         collect(
           setup().core.registerEmitter(SANDBOX_PUBLISHER, {
             ...FEE_ALLOCATION,
-            disclosedContracts: [REGISTRY_CONTEXT_CONTRACT, { ...REGISTRY_CONTEXT_CONTRACT, ...override }],
+            disclosedContracts: [
+              REGISTRY_CONTEXT_CONTRACT,
+              { ...REGISTRY_CONTEXT_CONTRACT, ...override },
+            ],
           }),
         ),
       ).rejects.toThrow(pattern);
