@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Wormhole, networkPlatformConfigs } from "@wormhole-foundation/sdk-connect";
 import { CantonAddress } from "../../src/address.js";
 import { CantonChain } from "../../src/chain.js";
@@ -6,6 +7,12 @@ import { GuardianDisclosureSource, StaticDisclosureSource } from "../../src/disc
 import { CantonLedgerClient } from "../../src/ledger.js";
 import { CantonPlatform } from "../../src/platform.js";
 import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
+import { readMainPackageIdOfDar } from "../fixtures/damlArchive.js";
+
+// Copy of wormhole-nativetokentransfers canton/dars/wormhole-core-0.13.0.dar (sha256 7418198d...).
+// CANTON_CORE_DAR overrides it with a local build.
+const CORE_DAR_PATH =
+  process.env["CANTON_CORE_DAR"] ?? new URL("../fixtures/wormhole-core-0.13.0.dar", import.meta.url);
 
 const OWNER = `alice::1220${"ab".repeat(32)}`;
 const ADMIN = `token-admin::1220${"ef".repeat(32)}`;
@@ -262,6 +269,16 @@ describe("CantonPlatform", () => {
 });
 
 describe("pinned core package ids", () => {
+  it("pins the main package id of the built wormhole-core DAR", () => {
+    expect(CORE_PACKAGE_ID).toBe(readMainPackageIdOfDar(readFileSync(CORE_DAR_PATH)));
+  });
+
+  it("refuses to read a package id from bytes that are not a DAR", () => {
+    expect(() => readMainPackageIdOfDar(Buffer.alloc(64))).toThrow(
+      /no zip end-of-central-directory record/,
+    );
+  });
+
   it("knows Devnet (LocalNet) only, and takes an override", () => {
     expect(pinnedCorePackageIds("Devnet")).toEqual([CORE_PACKAGE_ID]);
     expect(() => pinnedCorePackageIds("Mainnet")).toThrow(/No wormhole-core package id/);
