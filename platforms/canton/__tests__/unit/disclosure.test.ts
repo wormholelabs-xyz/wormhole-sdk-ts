@@ -11,7 +11,7 @@ import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
 const GG = `guardianGovernance::1220${"aa".repeat(32)}`;
 const ROGUE = `rogue::1220${"cc".repeat(32)}`;
 const READER = `reader::1220${"dd".repeat(32)}`;
-const PACKAGE_ID = "019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a";
+const PACKAGE_ID = "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225";
 const cid = (n: number) => `00${n.toString(16).padStart(64, "0")}`;
 
 function coreEvent(
