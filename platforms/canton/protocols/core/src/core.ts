@@ -488,7 +488,9 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
    * Registers a new Emitter for the sender (Canton only). The registry allocates its id; read it
    * afterwards with getEmitters. The sender pays the registration fee (at least 1 unit) with
    * `feeAllocation`; read the fee with emitterRegistry. A failed submission leaves the allocation
-   * unspent; a rebuild reuses it. The sender must not be guardianGovernance.
+   * unspent; a rebuild reuses it. The sender must not be guardianGovernance: the sender is also the
+   * fee payer, and the core refuses guardianGovernance as a fee payer. (An Emitter of
+   * guardianGovernance is registered with another payer, as the NTT governance does.)
    *
    * The SDK cannot check the synchronizer of the Allocation contract: it is not disclosed. It must
    * be on the synchronizer of the EmitterRegistry, else the submission fails.
@@ -501,7 +503,7 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
     const requester = senderParty(sender);
     if (requester === this.guardianGovernance)
       throw new Error(
-        `The requester ${requester} is guardianGovernance; guardianGovernance cannot register an Emitter`,
+        `The requester ${requester} is guardianGovernance; this client pays the registration fee as the requester, and the core refuses guardianGovernance as a fee payer`,
       );
     checkFeeAllocationIsWellFormed(feeAllocation);
     const build = () => this.registerEmitterEnvelope(requester, feeAllocation, options);
@@ -533,7 +535,9 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
 
   /**
    * Archives the owner's Emitter with `emitterId` for good. Its address is never issued again and
-   * it publishes no further message. The owner must not be guardianGovernance.
+   * it publishes no further message. The contract lets each owner retire its Emitter; this client
+   * refuses guardianGovernance as the owner, since its Emitters serve other contracts (the
+   * transceiver Emitter of an NTT manager).
    */
   async *retireEmitter(
     owner: AccountAddress<C> | string,
@@ -543,7 +547,7 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
     const ownerParty = senderParty(owner);
     if (ownerParty === this.guardianGovernance)
       throw new Error(
-        `The owner ${ownerParty} is guardianGovernance; guardianGovernance cannot retire an Emitter`,
+        `The owner ${ownerParty} is guardianGovernance; this client does not retire an Emitter of guardianGovernance`,
       );
     const build = () => this.retireEmitterEnvelope(ownerParty, emitterId, options);
     yield this.unsignedTransaction(await build(), "CantonWormholeCore.retireEmitter", build);
