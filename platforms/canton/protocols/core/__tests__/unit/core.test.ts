@@ -611,7 +611,7 @@ describe("registerEmitter", () => {
     const { core, requests } = setup({}, [], { disclosureSource: countingSource });
     await expect(collect(core.registerEmitter(SANDBOX_GG, FEE_ALLOCATION))).rejects.toThrow(
       new RegExp(
-        `^The requester ${SANDBOX_GG} is guardianGovernance; guardianGovernance cannot register an Emitter$`,
+        `^The requester ${SANDBOX_GG} is guardianGovernance; this client pays the registration fee as the requester, and the core refuses guardianGovernance as a fee payer$`,
       ),
     );
     expect(disclosureReads).toBe(0);
@@ -723,7 +723,7 @@ describe("retireEmitter", () => {
     const { core, requests } = setup();
     await expect(collect(core.retireEmitter(SANDBOX_GG, 0))).rejects.toThrow(
       new RegExp(
-        `^The owner ${SANDBOX_GG} is guardianGovernance; guardianGovernance cannot retire an Emitter$`,
+        `^The owner ${SANDBOX_GG} is guardianGovernance; this client does not retire an Emitter of guardianGovernance$`,
       ),
     );
     expect(requests).toHaveLength(0);
