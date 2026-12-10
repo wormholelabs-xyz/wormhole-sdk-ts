@@ -22,6 +22,7 @@ import type { CantonFeeAllocation } from "../../src/coreContracts.js";
 import { ExtraArgs } from "../../src/coreContracts.js";
 import type { CantonWormholeCoreOptions } from "../../src/core.js";
 import { CantonWormholeCore } from "../../src/core.js";
+import { extractPublishedMessages } from "../../src/messages.js";
 // Registers the protocol, for the test that goes through a Wormhole instance.
 import "../../src/index.js";
 import type { MockReply } from "../../../../__tests__/mocks/ledger.js";
@@ -902,6 +903,60 @@ describe("parseTransaction and parseMessages", () => {
     await expect(
       setup(replyWith(nonConsuming)).core.parseTransaction(UPDATE_ID, SANDBOX_PUBLISHER),
     ).rejects.toThrow(/is not a consuming exercise/);
+  });
+
+  it("checks the CreatedEvent of an Emitter that the same transaction created, as the watcher does", () => {
+    // The recorded publish creates the successor Emitter; a second publish consumes it.
+    const eventsWith = (alter: (created: any, second: any) => unknown[] | void) => {
+      const events = update().update.Transaction.value.events;
+      const created = events.find((event: any) => event.CreatedEvent).CreatedEvent;
+      const second = clone(events[0].ExercisedEvent);
+      second.nodeId = 7;
+      second.contractId = created.contractId;
+      second.exerciseResult._2.sequence = "1";
+      const extra = alter(created, second) ?? [];
+      return [...events, { ExercisedEvent: second }, ...extra];
+    };
+    const filter = { guardianGovernance: SANDBOX_GG, packageIds: [OTHER_PACKAGE, CORE_PACKAGE_ID] };
+    const extract = (alter: (created: any, second: any) => unknown[] | void = () => {}) =>
+      extractPublishedMessages(eventsWith(alter), filter);
+
+    const both = extract();
+    expect(both.messages.map((message) => message.sequence)).toEqual([0n, 1n]);
+    expect(both.dropped).toEqual([]);
+
+    // Created under one pinned package, published under the other: no pin covers the message.
+    const crossPackage = extract((created) => {
+      created.templateId = created.templateId.replace(CORE_PACKAGE_ID, OTHER_PACKAGE);
+    });
+    expect(crossPackage.messages.map((message) => message.sequence)).toEqual([0n]);
+    expect(crossPackage.dropped).toEqual([
+      expect.stringMatching(
+        /node 7 publishes on an Emitter of this transaction: the transaction creates the Emitter under package abab.*, and package 1c9e2ffa.* executes the publish/,
+      ),
+    ]);
+
+    const notSigned = extract((created) => {
+      created.signatories = [SANDBOX_PUBLISHER];
+    });
+    expect(notSigned.messages).toHaveLength(1);
+    expect(notSigned.dropped).toEqual([
+      expect.stringMatching(/node 7 .*guardianGovernance gg-.* is not a signatory of the Emitter/),
+    ]);
+
+    const otherTemplate = extract((created) => {
+      created.templateId = `${CORE_PACKAGE_ID}:Wormhole.Core.State:EmitterRegistry`;
+    });
+    expect(otherTemplate.messages).toHaveLength(1);
+    expect(otherTemplate.dropped).toEqual([
+      expect.stringMatching(/creates the contract as Wormhole.Core.State:EmitterRegistry/),
+    ]);
+
+    const createdTwice = extract((created) => [{ CreatedEvent: clone(created) }]);
+    expect(createdTwice.messages).toHaveLength(1);
+    expect(createdTwice.dropped).toEqual([
+      expect.stringMatching(/creates its contract id more than once/),
+    ]);
   });
 
   it("counts a publish of the retiring package only before its deadline", async () => {
