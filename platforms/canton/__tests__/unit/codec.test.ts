@@ -57,6 +57,39 @@ describe("byte variants", () => {
     expect(encodeBytes("GuardianPublicKey", `04${"11".repeat(64)}`).value).toHaveLength(130);
   });
 
+  it("VaaSequence is 8 bytes", () => {
+    expect(encodeBytes("VaaSequence", "00000000000000ff").value).toBe("00000000000000ff");
+    expect(() => encodeBytes("VaaSequence", "ff")).toThrow(/VaaSequence: expected 8 bytes, got 1/);
+    expect(decodeBytesHex({ tag: "VaaSequence", value: "0".repeat(16) }, "VaaSequence")).toBe(
+      "0".repeat(16),
+    );
+  });
+
+  it("a digest nibble prefix or suffix is hex digits, not whole bytes", () => {
+    // parseNibbleCountInRange: a prefix has 0 to 63 digits, a suffix 1 to 64.
+    expect(encodeBytes("DigestNibblePrefix", "")).toEqual({ tag: "DigestNibblePrefix", value: "" });
+    expect(encodeBytes("DigestNibblePrefix", "abc").value).toBe("abc");
+    expect(encodeBytes("DigestNibblePrefix", "a".repeat(63)).value).toHaveLength(63);
+    expect(() => encodeBytes("DigestNibblePrefix", "a".repeat(64))).toThrow(
+      /expected 0 to 63 hex digits, got 64/,
+    );
+    expect(() => encodeBytes("DigestNibbleSuffix", "")).toThrow(
+      /expected 1 to 64 hex digits, got 0/,
+    );
+    expect(encodeBytes("DigestNibbleSuffix", "a".repeat(64)).value).toHaveLength(64);
+    expect(() => encodeBytes("DigestNibbleSuffix", "a".repeat(65))).toThrow(/1 to 64 hex digits/);
+    expect(() => encodeBytes("DigestNibbleSuffix", "ABC")).toThrow(/lowercase hex digits/);
+    expect(decodeBytesHex({ tag: "DigestNibbleSuffix", value: "abc" }, "DigestNibbleSuffix")).toBe(
+      "abc",
+    );
+    // An odd number of digits has no byte form.
+    expect(() =>
+      decodeBytes({ tag: "DigestNibbleSuffix", value: "abc" }, "DigestNibbleSuffix"),
+    ).toThrow(/3 hex digits are not whole bytes/);
+    // Every other type is whole bytes.
+    expect(() => encodeBytes("HexBytes", "abc")).toThrow(/whole bytes/);
+  });
+
   it("accepts an unknown tag with any whole bytes", () => {
     expect(encodeBytes("NttCustomBytes", "00ff")).toEqual({ tag: "NttCustomBytes", value: "00ff" });
   });
