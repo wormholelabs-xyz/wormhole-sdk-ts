@@ -10,6 +10,7 @@ import {
   decodeMap,
   decodeOptional,
   decodeParty,
+  decodeText,
   decodeTime,
   encodeBytes,
   encodeContractId,
@@ -46,11 +47,13 @@ const MAX_VAA_TIMESTAMP_SECONDS = 4294967295n;
 const MAX_ONBOARDING_FEE = 10000000000000000n;
 /** minimumRegistrationFee, in 10^-10 units */
 const MIN_REGISTRATION_FEE = 1n;
+/** minimumClaimFee, in 10^-10 units */
+const MIN_CLAIM_FEE = 1n;
 // Bounds of the replay namespace (Replay.daml), in characters (code points).
 const REPLAY_NAMESPACE_MIN_LENGTH = 1;
 const REPLAY_NAMESPACE_MAX_LENGTH = 128;
-/** claimedRootsNamespace: reserved for the core's own claimed-roots tree */
-const CLAIMED_ROOTS_NAMESPACE = "wormhole-core:replay-roots";
+/** coreReplayNamespacePrefix: the core owns each namespace with this prefix */
+const CORE_REPLAY_NAMESPACE_PREFIX = "wormhole-core:";
 
 // ---------------------------------------------------------------------------------------------
 // Record layouts, in the field order of the Daml source.
@@ -102,6 +105,13 @@ export const EMITTER_REGISTRY_LAYOUT: LfType = lfType.record("EmitterRegistry", 
   ["nextId", lfType.int64],
 ]);
 
+/** Wormhole.Core.State.ReplayRootRegistry (wormhole-core 0.15.0) */
+export const REPLAY_ROOT_REGISTRY_LAYOUT: LfType = lfType.record("ReplayRootRegistry", [
+  ["guardianGovernance", lfType.party],
+  ["onboardingFeeAdmin", lfType.party],
+  ["claimFee", lfType.int64],
+]);
+
 // ---------------------------------------------------------------------------------------------
 // Payload decoders. Each accepts the JSON Ledger API form of a create argument, whether a source
 // served it or createArgumentToJson read it from a blob.
@@ -147,6 +157,9 @@ export interface CoreStateView {
   messageFee: bigint;
   /** VAA timestamp of the last applied SetMessageFee; absent before the first */
   messageFeeGovernanceTimestampSeconds?: number;
+  /** The CIP-0056 instrument of the message, registration and claim fees */
+  feeInstrument: { admin: string; id: string };
+  /** The receiver of each fee allocation leg */
   feeRecipient: string;
 }
 
@@ -198,6 +211,7 @@ export function decodeCoreState(json: unknown): CoreStateView {
         ),
       ),
   );
+  const feeInstrument = objectOf(state["feeInstrument"], "CoreState.feeInstrument");
   return {
     guardianGovernance: decodeParty(state["guardianGovernance"]),
     chainId: intInRange(state["chainId"], "CoreState.chainId", 0n, 65535n),
@@ -207,6 +221,10 @@ export function decodeCoreState(json: unknown): CoreStateView {
     ...(messageFeeGovernanceTimestampSeconds !== undefined
       ? { messageFeeGovernanceTimestampSeconds }
       : {}),
+    feeInstrument: {
+      admin: decodeParty(feeInstrument["admin"]),
+      id: decodeText(feeInstrument["id"]),
+    },
     feeRecipient: decodeParty(state["feeRecipient"]),
   };
 }
@@ -231,6 +249,27 @@ export function decodeEmitterRegistry(json: unknown): EmitterRegistryView {
       MAX_ONBOARDING_FEE,
     ),
     nextId: intInRange(registry["nextId"], "EmitterRegistry.nextId", 0n, MAX_EMITTER_ID + 1n),
+  };
+}
+
+/** The ReplayRootRegistry fields this client reads */
+export interface ReplayRootRegistryView {
+  guardianGovernance: string;
+  /** Claim fee of one replay root, in 10^-10 units of the fee instrument */
+  claimFee: bigint;
+}
+
+/** Decodes a ReplayRootRegistry create argument (JSON Ledger API form) */
+export function decodeReplayRootRegistry(json: unknown): ReplayRootRegistryView {
+  const registry = objectOf(json, "ReplayRootRegistry");
+  return {
+    guardianGovernance: decodeParty(registry["guardianGovernance"]),
+    claimFee: intInRange(
+      registry["claimFee"],
+      "ReplayRootRegistry.claimFee",
+      MIN_CLAIM_FEE,
+      MAX_ONBOARDING_FEE,
+    ),
   };
 }
 
@@ -477,8 +516,10 @@ export function claimReplayRootArgument(input: ClaimReplayRootInput): DamlJson {
     throw new Error(
       `A replay namespace must be ${REPLAY_NAMESPACE_MIN_LENGTH} to ${REPLAY_NAMESPACE_MAX_LENGTH} characters, got ${namespaceLength}`,
     );
-  if (input.namespace === CLAIMED_ROOTS_NAMESPACE)
-    throw new Error(`The replay namespace ${CLAIMED_ROOTS_NAMESPACE} is reserved for the core`);
+  if (input.namespace.startsWith(CORE_REPLAY_NAMESPACE_PREFIX))
+    throw new Error(
+      `The replay namespace ${input.namespace} is reserved for the core (prefix ${CORE_REPLAY_NAMESPACE_PREFIX})`,
+    );
   return {
     consumer: encodeParty(input.consumer),
     namespace: input.namespace,
