@@ -20,9 +20,11 @@ import type {
   CantonCommandEnvelope,
   CantonLedgerClient,
   CantonPlatformType,
+  CoreContractRole,
   CorePackageIds,
   DisclosedContract,
   DisclosedContractRef,
+  DisclosureAnchor,
   DisclosureSource,
   JsTransaction,
   LfType,
@@ -35,10 +37,11 @@ import {
   CantonAddress,
   CantonPlatform,
   CantonUnsignedTransaction,
-  GuardianDisclosureSource,
+  CORE_DISCLOSURE_ENTRIES_MAX,
   buildCommandEnvelope,
-  checkDisclosedContract,
+  checkedCoreContractOfRole,
   coreDisclosureServiceUrls,
+  fallbackDisclosureSourceFromUrls,
   createArgumentToJson,
   decodeTime,
   emitterAddress,
@@ -72,8 +75,7 @@ import {
 import type { PublishedMessage } from "./messages.js";
 import { extractPublishedMessages } from "./messages.js";
 
-/** Entries a disclosure source may return for the core contracts before the client refuses */
-export const CORE_DISCLOSURE_ENTRIES_MAX = 16;
+export { CORE_DISCLOSURE_ENTRIES_MAX };
 /** Emitters read for one owner before the client refuses */
 export const EMITTERS_MAX = 100;
 
@@ -266,49 +268,42 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
     );
   }
 
-  /** The disclosure source: configured, from the connection, or the network's service */
+  /**
+   * The disclosure source: configured, from the connection, or a fall-through source over the
+   * network's core disclosure services in order, with this client's anchor checks per answer.
+   */
   disclosureSource(): DisclosureSource {
     const configured = this.options.disclosureSource ?? this.connection.disclosureSource;
     if (configured) return configured;
     if (!this.defaultDisclosureSource) {
-      const baseUrl = coreDisclosureServiceUrls[this.network];
-      if (!baseUrl)
+      const urls = coreDisclosureServiceUrls[this.network];
+      if (!urls || urls.length === 0)
         throw new Error(
           `No Canton disclosure source is configured and ${this.network} has no core disclosure service URL`,
         );
-      this.defaultDisclosureSource = new GuardianDisclosureSource({ baseUrl });
+      this.defaultDisclosureSource = fallbackDisclosureSourceFromUrls({
+        urls,
+        anchor: this.disclosureAnchor(),
+      });
     }
     return this.defaultDisclosureSource;
+  }
+
+  private disclosureAnchor(): DisclosureAnchor {
+    return {
+      policy: { guardianGovernance: this.guardianGovernance, packageIds: this.packageIds },
+      strategy: this.anchorStrategy,
+    };
   }
 
   /**
    * The current disclosed CoreState or EmitterRegistry, after the anchor checks: the template is
    * the expected one, its package id is pinned, and guardianGovernance signs it.
    */
-  async disclosedCoreContract(role: "CoreState" | "EmitterRegistry"): Promise<DisclosedContract> {
-    const entries = await this.disclosureSource().core();
-    if (!Array.isArray(entries) || entries.length > CORE_DISCLOSURE_ENTRIES_MAX)
-      throw new Error(
-        `The disclosure source returned ${
-          Array.isArray(entries) ? entries.length : "no list of"
-        } entries; expected at most ${CORE_DISCLOSURE_ENTRIES_MAX}`,
-      );
-    const matches = entries.filter((entry) => entry.role === role);
-    if (matches.length !== 1)
-      throw new Error(
-        `The disclosure source returned ${matches.length} ${role} entries; expected one`,
-      );
-    const contract = matches[0]!;
-    if (templateModuleAndEntity(contract.templateId) !== CORE_TEMPLATES[role])
-      throw new Error(
-        `The disclosed ${role} has template ${contract.templateId}, expected ${CORE_TEMPLATES[role]}`,
-      );
-    await checkDisclosedContract(
-      contract,
-      { guardianGovernance: this.guardianGovernance, packageIds: this.packageIds },
-      this.anchorStrategy,
-    );
-    return contract;
+  async disclosedCoreContract(role: CoreContractRole): Promise<DisclosedContract> {
+    const source = this.disclosureSource();
+    const entries = source.coreContract ? [await source.coreContract(role)] : await source.core();
+    return checkedCoreContractOfRole(entries, role, this.disclosureAnchor());
   }
 
   /**

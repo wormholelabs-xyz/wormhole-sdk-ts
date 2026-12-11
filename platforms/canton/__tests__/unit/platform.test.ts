@@ -3,7 +3,8 @@ import { Wormhole, networkPlatformConfigs } from "@wormhole-foundation/sdk-conne
 import { CantonAddress } from "../../src/address.js";
 import { CantonChain } from "../../src/chain.js";
 import { CORE_PACKAGE_ID, pinnedCorePackageIds, retiringCorePackage } from "../../src/constants.js";
-import { GuardianDisclosureSource, StaticDisclosureSource } from "../../src/disclosure.js";
+import { StaticDisclosureSource } from "../../src/disclosure.js";
+import { FallbackDisclosureSource } from "../../src/disclosureFallback.js";
 import { CantonLedgerClient } from "../../src/ledger.js";
 import { CantonPlatform, cantonPlatformWithOptions } from "../../src/platform.js";
 import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
@@ -21,6 +22,15 @@ const cid = (n: number) => `00${n.toString(16).padStart(64, "0")}`;
 function configWith(rpc: string, httpHeaders?: Record<string, string>) {
   const base = networkPlatformConfigs("Devnet", "Canton");
   return { Canton: { ...base.Canton!, rpc, ...(httpHeaders ? { httpHeaders } : {}) } };
+}
+
+const GG = `guardianGovernance::1220${"aa".repeat(32)}`;
+
+function configWithCoreBridge(rpc: string, coreBridge: string | undefined = GG) {
+  const base = configWith(rpc);
+  return {
+    Canton: { ...base.Canton, contracts: { ...base.Canton.contracts, coreBridge } },
+  };
 }
 
 describe("CantonPlatform", () => {
@@ -79,11 +89,56 @@ describe("CantonPlatform", () => {
     expect(() => new CantonPlatform("Devnet", configWith("https://p")).disclosureSource()).toThrow(
       /No Canton disclosure source is configured and Devnet has no core disclosure service URL/,
     );
-    const withUrl = new CantonPlatform("Devnet", configWith("https://p"), {
+    const withUrl = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
       coreDisclosureServiceUrl: "https://disclosure.test",
     });
-    expect(withUrl.disclosureSource()).toBeInstanceOf(GuardianDisclosureSource);
+    expect(withUrl.disclosureSource()).toBeInstanceOf(FallbackDisclosureSource);
     expect(withUrl.disclosureSource()).toBe(withUrl.disclosureSource());
+  });
+
+  it("builds a fall-through source over one URL or an ordered list of URLs", () => {
+    const single = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
+      coreDisclosureServiceUrl: "https://disclosure.test",
+    }).disclosureSource() as FallbackDisclosureSource;
+    expect(single.sourceNames).toEqual(["https://disclosure.test"]);
+    const listed = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
+      coreDisclosureServiceUrl: ["https://guardian.test", "https://recovery.test/canton"],
+    }).disclosureSource() as FallbackDisclosureSource;
+    expect(listed.sourceNames).toEqual(["https://guardian.test", "https://recovery.test/canton"]);
+    expect(() =>
+      new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
+        coreDisclosureServiceUrl: [],
+      }).disclosureSource(),
+    ).toThrow(/1 to 16 disclosure sources, got 0/);
+  });
+
+  it("fails closed without the guardianGovernance party or a pinned package for the URL source", () => {
+    const options = { coreDisclosureServiceUrl: "https://disclosure.test" };
+    expect(() =>
+      new CantonPlatform("Devnet", configWith("https://p"), options).disclosureSource(),
+    ).toThrow(
+      /No guardianGovernance party \(contracts.coreBridge\) is configured for Canton Devnet/,
+    );
+    expect(() =>
+      new CantonPlatform(
+        "Devnet",
+        configWithCoreBridge("https://p", "not a party"),
+        options,
+      ).disclosureSource(),
+    ).toThrow(/Invalid Canton party id/);
+    expect(() =>
+      new CantonPlatform("Mainnet", configWithCoreBridge("https://p"), options).disclosureSource(),
+    ).toThrow(/No wormhole-core package id is known for Canton Mainnet/);
+    expect(() =>
+      new CantonPlatform("Devnet", configWith("https://p"), options).getRpc("Canton"),
+    ).toThrow(/No guardianGovernance party/);
+    // A configured source carries its own checks.
+    const source = new StaticDisclosureSource({ core: [] });
+    expect(
+      new CantonPlatform("Devnet", configWith("https://p"), {
+        disclosureSource: source,
+      }).disclosureSource(),
+    ).toBe(source);
   });
 
   it("hands a configured disclosure source to protocol clients through the connection", () => {
@@ -92,7 +147,7 @@ describe("CantonPlatform", () => {
       disclosureSource: source,
     });
     expect(configured.getRpc("Canton").disclosureSource).toBe(source);
-    const withUrl = new CantonPlatform("Devnet", configWith("https://p"), {
+    const withUrl = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
       coreDisclosureServiceUrl: "https://disclosure.test",
     });
     expect(withUrl.getRpc("Canton").disclosureSource).toBe(withUrl.disclosureSource());

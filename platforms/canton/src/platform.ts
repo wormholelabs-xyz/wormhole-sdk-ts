@@ -20,15 +20,22 @@ import {
 } from "@wormhole-foundation/sdk-connect";
 import { CantonAddress } from "./address.js";
 import { CantonChain } from "./chain.js";
-import type { CorePackageIds } from "./constants.js";
-import { DAML_DECIMAL_SCALE, coreDisclosureServiceUrls } from "./constants.js";
+import type { DisclosureAnchor } from "./anchor.js";
+import { BlobEnvelopeAnchor } from "./anchor.js";
+import type { CoreDisclosureServiceUrls, CorePackageIds } from "./constants.js";
+import {
+  DAML_DECIMAL_SCALE,
+  coreDisclosureServiceUrls,
+  pinnedCorePackageIds,
+} from "./constants.js";
 import type { DisclosureSource } from "./disclosure.js";
-import { GuardianDisclosureSource } from "./disclosure.js";
+import type { FallbackDisclosureSource } from "./disclosureFallback.js";
+import { fallbackDisclosureSourceFromUrls } from "./disclosureFallback.js";
 import { readHoldings, unlockedBalance } from "./holdings.js";
 import type { FetchFunction, TokenProvider } from "./ledger.js";
 import { CantonLedgerClient, staticTokenProvider } from "./ledger.js";
 import type { CantonChains, CantonPlatformType } from "./types.js";
-import { _platform } from "./types.js";
+import { _platform, parseCantonPartyId } from "./types.js";
 
 /** Canton settings that the generic chain config has no field for */
 export interface CantonPlatformOptions {
@@ -42,8 +49,11 @@ export interface CantonPlatformOptions {
    * guardians' core disclosure service of the network.
    */
   disclosureSource?: DisclosureSource;
-  /** Base URL of the core disclosure service, for a network that has no entry in coreDisclosureServiceUrls */
-  coreDisclosureServiceUrl?: string;
+  /**
+   * Base URL of the core disclosure service, or 1 to 16 URLs in the order they are tried, for a
+   * network that has no entry in coreDisclosureServiceUrls
+   */
+  coreDisclosureServiceUrl?: CoreDisclosureServiceUrls;
   /**
    * Token decimals of instruments ("<admin>/<id>") with fewer than 10 decimals, such as an NTT
    * token (its manager's tokenDecimals). getDecimals and getBalance use them.
@@ -95,7 +105,7 @@ export class CantonPlatform<N extends Network>
   static _platform = _platform;
 
   readonly options: CantonPlatformOptions;
-  private guardianDisclosureSource: GuardianDisclosureSource | undefined;
+  private urlDisclosureSource: FallbackDisclosureSource | undefined;
 
   constructor(
     network: N,
@@ -107,24 +117,49 @@ export class CantonPlatform<N extends Network>
   }
 
   /**
-   * The disclosure source: the configured one, or the guardians' core disclosure service at the
-   * static URL of the network. Throws when there is neither.
+   * The disclosure source: the configured one, or a fall-through source over the configured or
+   * static URLs of the network, which runs the anchor checks on each answer. Throws when there is
+   * neither, or when the anchor checks have no guardianGovernance party (contracts.coreBridge) or
+   * no pinned package id.
    */
   disclosureSource(): DisclosureSource {
     if (this.options.disclosureSource) return this.options.disclosureSource;
-    if (!this.guardianDisclosureSource) {
-      const baseUrl =
-        this.options.coreDisclosureServiceUrl ?? coreDisclosureServiceUrls[this.network];
-      if (!baseUrl)
+    if (!this.urlDisclosureSource) {
+      const urls = this.options.coreDisclosureServiceUrl ?? coreDisclosureServiceUrls[this.network];
+      if (!urls)
         throw new Error(
           `No Canton disclosure source is configured and ${this.network} has no core disclosure service URL`,
         );
-      this.guardianDisclosureSource = new GuardianDisclosureSource({
-        baseUrl,
+      this.urlDisclosureSource = fallbackDisclosureSourceFromUrls({
+        urls,
+        anchor: this.disclosureAnchor(),
         ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
       });
     }
-    return this.guardianDisclosureSource;
+    return this.urlDisclosureSource;
+  }
+
+  /** The anchor of the URL source: the configured guardianGovernance and the pinned package ids */
+  private disclosureAnchor(): DisclosureAnchor {
+    const cantonChains = Object.entries(this.config).filter(
+      ([chain, chainConfig]) => !!chainConfig && CantonPlatform.isSupportedChain(chain as Chain),
+    );
+    if (cantonChains.length !== 1)
+      throw new Error(
+        `The disclosure source needs exactly one configured Canton chain, found ${cantonChains.length}`,
+      );
+    const coreBridge = cantonChains[0]![1]!.contracts.coreBridge;
+    if (!coreBridge)
+      throw new Error(
+        `No guardianGovernance party (contracts.coreBridge) is configured for Canton ${this.network}; the disclosure source checks every answer against it`,
+      );
+    return {
+      policy: {
+        guardianGovernance: parseCantonPartyId(coreBridge),
+        packageIds: pinnedCorePackageIds(this.network, this.options.corePackageIds),
+      },
+      strategy: new BlobEnvelopeAnchor(),
+    };
   }
 
   override getRpc<C extends CantonChains>(chain: C): CantonLedgerClient {
