@@ -10,7 +10,7 @@ import type { AnyCantonAddress, CantonInstrumentId } from "./types.js";
 import { _platform, isCantonPartyId } from "./types.js";
 
 /** u32be(byte length) ‖ utf8(text): the 'lenPrefixed' encoding of Wormhole.Core.Bytes */
-function lengthPrefixed(text: string): Uint8Array {
+export function lengthPrefixed(text: string): Uint8Array {
   const bytes = encoding.bytes.encode(text);
   const prefixed = new Uint8Array(4 + bytes.length);
   new DataView(prefixed.buffer).setUint32(0, bytes.length, false);
