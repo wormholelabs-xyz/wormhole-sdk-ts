@@ -127,15 +127,34 @@ export const CORE_REPLAY_NODE_TEMPLATE = "Wormhole.Core.Replay:ReplayNode";
 export const CORE_GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE =
   "Wormhole.Core.Replay:GuardianGovernanceReplayNode";
 
+/** One core disclosure service URL, or an ordered list of them */
+export type CoreDisclosureServiceUrls = string | readonly string[];
+
 /**
- * Base URL of the guardians' core disclosure service (`guardiand canton-disclosure-service`) per
- * network. The service is public and the same for every user of a network, unlike the JSON
- * Ledger API, which is the user's own participant. A network is added once its service is live;
- * until then the caller passes a URL or a disclosure source of its own.
+ * Base URLs of the core disclosure services per network, in the order a client tries them: the
+ * guardians' services (`guardiand canton-disclosure-service`) first, then recovery sources that
+ * serve the same routes. The services are public and the same for every user of a network, unlike
+ * the JSON Ledger API, which is the user's own participant. A network is added once a service is
+ * live; until then the caller passes URLs or a disclosure source of its own.
  */
-export const coreDisclosureServiceUrls: { readonly [N in Network]?: string } = {};
+export const coreDisclosureServiceUrls: { readonly [N in Network]?: readonly string[] } = {};
+
+/** The ordered URL list of a single URL or a list */
+export function coreDisclosureServiceUrlList(urls: CoreDisclosureServiceUrls): readonly string[] {
+  return typeof urls === "string" ? [urls] : urls;
+}
+
+/** Disclosure sources one FallbackDisclosureSource tries, at most */
+export const DISCLOSURE_SOURCES_MAX = 16;
+/** Entries a disclosure source may return for the core contracts before the client refuses */
+export const CORE_DISCLOSURE_ENTRIES_MAX = 16;
 
 /** Timeout of a request to a disclosure service */
 export const DISCLOSURE_REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * Total time of one FallbackDisclosureSource lookup over all its sources: three full per-source
+ * timeouts, below LEDGER_SUBMIT_TIMEOUT_MS. A caller with a shorter deadline passes totalDeadlineMs.
+ */
+export const DISCLOSURE_TOTAL_DEADLINE_MS = 3 * DISCLOSURE_REQUEST_TIMEOUT_MS;
 /** Size cap of a disclosure service response; one entry is one created event blob */
 export const DISCLOSURE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;

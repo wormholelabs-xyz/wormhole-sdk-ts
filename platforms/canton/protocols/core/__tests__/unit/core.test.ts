@@ -15,7 +15,9 @@ import {
   CantonLedgerClient,
   CantonLocalSigner,
   CantonPlatform,
+  FallbackDisclosureSource,
   StaticDisclosureSource,
+  coreDisclosureServiceUrls,
   emitterAddress,
 } from "@wormhole-foundation/sdk-canton";
 import type { CantonFeeAllocation } from "../../src/coreContracts.js";
@@ -227,6 +229,43 @@ describe("construction", () => {
         coreBridge: SANDBOX_GG,
       }).disclosureSource(),
     ).toThrow(/Devnet has no core disclosure service URL/);
+  });
+
+  it("builds a fall-through source over the network's ordered service URLs", async () => {
+    const urls = coreDisclosureServiceUrls as { Devnet?: readonly string[] };
+    urls.Devnet = ["https://guardian.test", "https://recovery.test/canton"];
+    const globalFetch = globalThis.fetch;
+    try {
+      const { fetchFunction, requests } = mockFetch({
+        "/v1/core-state": [{ status: 503, json: { error: "index not ready" } }],
+        "/canton/v1/core-state": [
+          {
+            json: {
+              templateId: SANDBOX_CORE_STATE.templateId,
+              contractId: SANDBOX_CORE_STATE.contractId,
+              createdEventBlob: SANDBOX_CORE_STATE.createdEventBlob,
+              synchronizerId: SANDBOX_CORE_STATE.synchronizerId,
+            },
+          },
+        ],
+      });
+      // The default source uses the global fetch.
+      globalThis.fetch = ((url: string, init: RequestInit) =>
+        fetchFunction(url, init)) as typeof globalThis.fetch;
+      const bare = new CantonLedgerClient({ baseUrl: "https://participant.test" });
+      const core = new CantonWormholeCore("Devnet", "Canton", bare, { coreBridge: SANDBOX_GG });
+      const source = core.disclosureSource();
+      expect(source).toBeInstanceOf(FallbackDisclosureSource);
+      expect((source as FallbackDisclosureSource).sourceNames).toEqual(urls.Devnet);
+      expect(await core.getMessageFee()).toBe(0n);
+      expect(requests.map((request) => request.url)).toEqual([
+        "https://guardian.test/v1/core-state",
+        "https://recovery.test/canton/v1/core-state",
+      ]);
+    } finally {
+      globalThis.fetch = globalFetch;
+      delete urls.Devnet;
+    }
   });
 });
 
