@@ -139,3 +139,21 @@ export const coreDisclosureServiceUrls: { readonly [N in Network]?: string } = {
 export const DISCLOSURE_REQUEST_TIMEOUT_MS = 15_000;
 /** Size cap of a disclosure service response; one entry is one created event blob */
 export const DISCLOSURE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Timeout of a request to a token registry's off-ledger API */
+export const REGISTRY_REQUEST_TIMEOUT_MS = 15_000;
+/** Size cap of a token registry response; one disclosed contract is one created event blob */
+export const REGISTRY_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+/** Disclosed contracts one registry choice context may hold before the client refuses */
+export const REGISTRY_DISCLOSED_CONTRACTS_MAX = 32;
+
+/** CIP-0056 AllocationFactory interface, by package-name reference */
+export const ALLOCATION_FACTORY_INTERFACE_ID =
+  "#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationFactory";
+/** CIP-0056 Allocation interface, by package-name reference */
+export const ALLOCATION_INTERFACE_ID =
+  "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation";
+/** "<module>:<entity>" of the CIP-0056 Allocation interface */
+export const ALLOCATION_INTERFACE_MODULE_AND_ENTITY = "Splice.Api.Token.AllocationV1:Allocation";
+/** Allocations read for one party before the reader refuses */
+export const ALLOCATIONS_MAX = 1000;

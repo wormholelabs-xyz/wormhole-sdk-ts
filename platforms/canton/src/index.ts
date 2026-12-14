@@ -8,6 +8,8 @@ export * from "./lfValue.js";
 export * from "./anchor.js";
 export * from "./disclosure.js";
 export * from "./holdings.js";
+export * from "./registry.js";
+export * from "./allocations.js";
 export * from "./unsignedTransaction.js";
 export * from "./signer.js";
 export * from "./chain.js";
