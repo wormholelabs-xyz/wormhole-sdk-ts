@@ -7,7 +7,9 @@
 //   CANTON_TEST_DAR=<wormhole>/canton/test/.daml/dist/wormhole-core-test-0.1.0.dar npm test
 //
 // The test DAR supplies Test.MockToken:MockAllocation, the CIP-0056 allocation that pays the
-// registration fee (minimumRegistrationFee, 1 unit of 10^-10).
+// registration fee (minimumRegistrationFee, 1 unit of 10^-10) and the message fee of the core
+// that has one. The registry of the mock token is a stand-in in this file: it has no factory, so
+// allocateFee does not run here.
 // Skipped unless CANTON_JSON_API_URL is set. It allocates fresh parties, creates a core
 // (CoreState, EmitterRegistry) under a fresh guardianGovernance and a rogue core under another
 // party, then runs register, publish, parse and verify through the SDK with a publisher that is
@@ -32,10 +34,12 @@ import {
   CantonLedgerClient,
   CantonLedgerError,
   CantonLocalSigner,
+  CantonTokenRegistry,
   CantonUnsignedTransaction,
   StaticDisclosureSource,
   createArgumentToJson,
   emitterAddress,
+  readAllocations,
   readCreatedEventBlob,
   staticTokenProvider,
   transactionFormatFor,
@@ -53,6 +57,10 @@ const USER_ID = process.env["CANTON_USER_ID"] ?? "wormhole-sdk-test";
 const FIXTURE_OUT = process.env["CANTON_FIXTURE_OUT"];
 const describeLedger = LEDGER_URL ? describe : describe.skip;
 
+/** CoreState.messageFee of the test core that charges a message fee, in 10^-10 units */
+const MESSAGE_FEE_UNITS = "7";
+/** The message fee as a Daml Decimal */
+const MESSAGE_FEE_DECIMAL = "0.0000000007";
 /** EmitterRegistry.registrationFee of the test cores, in 10^-10 units: minimumRegistrationFee */
 const REGISTRATION_FEE_UNITS = "1";
 /** The registration fee as a Daml Decimal */
@@ -220,7 +228,13 @@ describeLedger("Canton core protocol on a ledger", () => {
     );
   }
 
-  async function createCore(gg: string, fee: string, instrumentAdmin: string, label: string) {
+  async function createCore(
+    gg: string,
+    fee: string,
+    instrumentAdmin: string,
+    label: string,
+    messageFee = "0",
+  ) {
     await submitSetup(
       [gg, fee],
       {
@@ -246,7 +260,7 @@ describeLedger("Canton core protocol on a ledger", () => {
                 },
               ],
             ],
-            messageFee: "0",
+            messageFee,
             messageFeeGovernanceTimestampSeconds: null,
             feeInstrument: { admin: instrumentAdmin, id: "TestCoin" },
             feeRecipient: fee,
@@ -283,6 +297,7 @@ describeLedger("Canton core protocol on a ledger", () => {
     payer: string,
     feeRecipient: string,
     amount = REGISTRATION_FEE_DECIMAL,
+    settleBefore = new Date(),
   ): Promise<CantonFeeAllocation> {
     const now = new Date().toISOString();
     const emptyMetadata = { values: {} };
@@ -299,7 +314,7 @@ describeLedger("Canton core protocol on a ledger", () => {
                 settlementRef: { id: "wormhole-fee", cid: null },
                 requestedAt: now,
                 allocateBefore: now,
-                settleBefore: now,
+                settleBefore: settleBefore.toISOString(),
                 meta: emptyMetadata,
               },
               transferLegId: "fee",
@@ -354,8 +369,24 @@ describeLedger("Canton core protocol on a ledger", () => {
     const synchronizers = await ledger.connectedSynchronizers();
     recorded["connectedSynchronizers"] = synchronizers;
     synchronizerId = synchronizers[0]!.synchronizerId;
-    for (const hint of ["gg", "fee", "instrument", "publisher", "verifier", "rogue", "roguefee"])
+    for (const hint of [
+      "gg",
+      "fee",
+      "instrument",
+      "publisher",
+      "verifier",
+      "rogue",
+      "roguefee",
+      "feegg",
+    ])
       party[hint] = await allocate(hint);
+    await createCore(
+      party["feegg"]!,
+      party["fee"]!,
+      party["instrument"]!,
+      "fee",
+      MESSAGE_FEE_UNITS,
+    );
     await createCore(party["gg"]!, party["fee"]!, party["instrument"]!, "real");
     await createCore(party["rogue"]!, party["roguefee"]!, party["instrument"]!, "rogue");
     acsSource = new AcsDisclosureSource({
@@ -928,6 +959,154 @@ describeLedger("Canton core protocol on a ledger", () => {
       expect(
         results["rogue CoreState, create_arg and signatories rewritten to the real gg"],
       ).not.toBe("accepted");
+    });
+  });
+
+  describe("with a message fee above zero", () => {
+    let feeCore: CantonWormholeCore<Network, "Canton">;
+    const registryRequests: string[] = [];
+    // A stand-in for the registry service of the mock token: its allocations need no context.
+    const registry = new CantonTokenRegistry({
+      baseUrl: "http://registry.invalid",
+      fetch: async (url) => {
+        registryRequests.push(new URL(url).pathname);
+        return new Response(
+          JSON.stringify({ choiceContextData: { values: {} }, disclosedContracts: [] }),
+        );
+      },
+    });
+    const inOneHour = () => new Date(Date.now() + 3_600_000);
+
+    beforeAll(async () => {
+      const feeSource = new AcsDisclosureSource({
+        ledger,
+        reader: party["feegg"]!,
+        guardianGovernance: party["feegg"]!,
+      });
+      feeCore = coreFor(party["feegg"]!, feeSource);
+      recorded["feeCoreDisclosures"] = await feeSource.core();
+      await publisherSigner.signAndSend(
+        await collect(
+          feeCore.registerEmitter(
+            party["publisher"]!,
+            await feeAllocationFor(party["publisher"]!, party["fee"]!),
+          ),
+        ),
+      );
+    });
+
+    it("reads the fee and refuses a publish without an allocation", async () => {
+      expect(await feeCore.getMessageFee()).toBe(BigInt(MESSAGE_FEE_UNITS));
+      await expect(
+        collect(feeCore.publishMessage(party["publisher"]!, "no fee", 0, 0)),
+      ).rejects.toThrow(/The message fee is 7 .*pass options.feeRegistry/);
+      // With a registry, the publish first allocates the fee. The mock token has no holdings.
+      await expect(
+        collect(
+          feeCore.publishMessage(party["publisher"]!, "no allocation", 0, 0, {
+            feeRegistry: registry,
+          }),
+        ),
+      ).rejects.toThrow(/unlocked holdings of TestCoin .* cover 0 raw/);
+    });
+
+    it("publishes with a fee allocation that the caller passes", async () => {
+      const feeAllocation = await feeAllocationFor(
+        party["publisher"]!,
+        party["fee"]!,
+        MESSAGE_FEE_DECIMAL,
+      );
+      const [updateId] = await publisherSigner.signAndSend(
+        await collect(feeCore.publishMessage(party["publisher"]!, "paid", 1, 0, { feeAllocation })),
+      );
+      const messages = await feeCore.parseTransaction(updateId!, party["publisher"]!);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]!.sequence).toBe(0n);
+    });
+
+    it("the ledger refuses an allocation below the message fee", async () => {
+      const feeAllocation = await feeAllocationFor(
+        party["publisher"]!,
+        party["fee"]!,
+        "0.0000000006",
+      );
+      let outcome: unknown = "accepted";
+      try {
+        await publisherSigner.signAndSend(
+          await collect(
+            feeCore.publishMessage(party["publisher"]!, "underpaid", 2, 0, { feeAllocation }),
+          ),
+        );
+      } catch (err) {
+        outcome = rejection(err);
+      }
+      expect(JSON.stringify(outcome)).toMatch(/fee allocation amount below the fee/);
+    });
+
+    it("finds the sender's allocation of the fee and publishes with the registry's context", async () => {
+      // Not selected: expired, a wrong amount, and another receiver.
+      await feeAllocationFor(party["publisher"]!, party["fee"]!, MESSAGE_FEE_DECIMAL);
+      await feeAllocationFor(party["publisher"]!, party["fee"]!, "0.0000000008", inOneHour());
+      await feeAllocationFor(
+        party["publisher"]!,
+        party["roguefee"]!,
+        MESSAGE_FEE_DECIMAL,
+        inOneHour(),
+      );
+      await expect(feeCore.feeAllocation(party["publisher"]!, registry)).rejects.toThrow(
+        /has no allocation that pays the fee of 7/,
+      );
+      const usable = await feeAllocationFor(
+        party["publisher"]!,
+        party["fee"]!,
+        MESSAGE_FEE_DECIMAL,
+        inOneHour(),
+      );
+      recorded["allocationActiveContracts"] = await ledger.activeContractsResponse(
+        party["publisher"]!,
+        {
+          kind: "interface",
+          interfaceId: "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation",
+          includeInterfaceView: true,
+        },
+      );
+      const found = await feeCore.feeAllocation(party["publisher"]!, registry);
+      expect(found.allocationContractId).toBe(usable.allocationContractId);
+      expect(registryRequests.at(-1)).toBe(
+        `/registry/allocations/v1/${usable.allocationContractId}/choice-contexts/execute-transfer`,
+      );
+      const [updateId] = await publisherSigner.signAndSend(
+        await collect(
+          feeCore.publishMessage(party["publisher"]!, "paid by lookup", 3, 0, {
+            feeRegistry: registry,
+          }),
+        ),
+      );
+      expect(await feeCore.parseTransaction(updateId!, party["publisher"]!)).toHaveLength(1);
+      // The publish spent the allocation.
+      await expect(feeCore.feeAllocation(party["publisher"]!, registry)).rejects.toThrow(
+        /has no allocation that pays the fee of 7/,
+      );
+    });
+
+    it("withdraws a fee allocation that no publish used", async () => {
+      const unused = await feeAllocationFor(
+        party["publisher"]!,
+        party["fee"]!,
+        MESSAGE_FEE_DECIMAL,
+        inOneHour(),
+      );
+      const funded = async () =>
+        (await readAllocations(ledger, party["publisher"]!)).map(
+          (allocation) => allocation.contractId,
+        );
+      expect(await funded()).toContain(unused.allocationContractId);
+      await publisherSigner.signAndSend(
+        await collect(
+          feeCore.withdrawFeeAllocation(party["publisher"]!, registry, unused.allocationContractId),
+        ),
+      );
+      expect(await funded()).not.toContain(unused.allocationContractId);
     });
   });
 });

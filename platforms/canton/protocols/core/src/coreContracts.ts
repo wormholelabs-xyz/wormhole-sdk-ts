@@ -335,8 +335,8 @@ export function decodePublishMessageResult(json: unknown): WormholeMessageView {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Choice arguments. PublishMessage supports a zero message fee only (fee allocation None);
-// RegisterEmitter and ClaimReplayRoot always charge a fee and take a fee allocation.
+// Choice arguments. PublishMessage takes a fee allocation when the message fee is above zero and
+// None at fee zero; RegisterEmitter and ClaimReplayRoot always charge a fee and take one.
 // ---------------------------------------------------------------------------------------------
 
 /** Splice.Api.Token.MetadataV1.ExtraArgs in JSON Ledger API form */
@@ -434,9 +434,11 @@ export interface PublishMessageInput {
   nonce: number;
   consistencyLevel: number;
   payload: Uint8Array;
+  /** The allocation that pays the message fee; absent at fee zero, where the core refuses one */
+  feeAllocation?: CantonFeeAllocation;
 }
 
-/** Emitter.PublishMessage at fee 0: the owner is the payer */
+/** Emitter.PublishMessage: the owner is the payer */
 export function publishMessageArgument(input: PublishMessageInput): DamlJson {
   if (!Number.isInteger(input.nonce) || input.nonce < 0 || BigInt(input.nonce) > MAX_NONCE)
     throw new Error(`nonce must be an integer from 0 to ${MAX_NONCE}, got ${input.nonce}`);
@@ -455,7 +457,7 @@ export function publishMessageArgument(input: PublishMessageInput): DamlJson {
     consistencyLevel: encodeInt(input.consistencyLevel),
     coreStateCid: encodeContractId(input.coreStateContractId),
     payer: owner,
-    feeAllocation: null,
+    feeAllocation: input.feeAllocation ? feeAllocationArgument(input.feeAllocation) : null,
   };
 }
 

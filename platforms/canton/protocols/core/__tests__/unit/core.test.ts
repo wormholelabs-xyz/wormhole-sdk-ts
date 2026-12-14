@@ -455,7 +455,7 @@ describe("publishMessage", () => {
     ).rejects.toThrow(/has no Emitter with id 9; its emitter ids: 2, 5/);
   });
 
-  it("refuses a fee above zero", async () => {
+  it("refuses a served payload whose fee terms are not those of the blob", async () => {
     const entry = coreState();
     (entry.payload as any).messageFee = "5";
     await expect(
@@ -467,7 +467,9 @@ describe("publishMessage", () => {
           0,
         ),
       ),
-    ).rejects.toThrow(/The message fee is 5 .* only a zero fee$/);
+    ).rejects.toThrow(
+      /served CoreState payload states other fee terms than the created event blob/,
+    );
   });
 
   it("refuses an emitter on another synchronizer than the CoreState", async () => {
