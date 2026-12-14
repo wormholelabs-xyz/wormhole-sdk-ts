@@ -10,6 +10,7 @@ export * from "./disclosure.js";
 export * from "./holdings.js";
 export * from "./registry.js";
 export * from "./allocations.js";
+export * from "./transfers.js";
 export * from "./unsignedTransaction.js";
 export * from "./signer.js";
 export * from "./chain.js";
