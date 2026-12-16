@@ -110,6 +110,11 @@ export const SUBMIT_MAX_ATTEMPTS = 3;
  */
 export const SUBMIT_REBUILD_DELAY_MS = 1_000;
 /**
+ * Wait for the user to approve a wallet transaction. Above the 5 minutes that dapp-sdk and the
+ * wallet gateway wait, so the wallet answers first.
+ */
+export const WALLET_APPROVAL_TIMEOUT_MS = 6 * 60_000;
+/**
  * Holdings read for one party before the reader refuses. The participant applies a limit of its
  * own first: an active-contracts response has at most `http-list-max-elements-limit` elements
  * (default 200), so this bound is reached only on a participant with a raised limit.

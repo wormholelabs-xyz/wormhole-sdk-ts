@@ -1,0 +1,158 @@
+import { jest } from "@jest/globals";
+import { readHoldings } from "../../src/holdings.js";
+import {
+  CantonLedgerClient,
+  CantonWalletLedgerError,
+  LIST_LIMIT_ERROR_CODE,
+  isListLimitError,
+} from "../../src/ledger.js";
+import { CantonWalletRequestError } from "../../src/wallet.js";
+import {
+  PARTY,
+  SYNCHRONIZER,
+  connectedSynchronizersResult,
+  mockWallet,
+  updateByIdResult,
+} from "../mocks/wallet.js";
+import type { WalletReply } from "../mocks/wallet.js";
+
+function walletLedger(replies: WalletReply[]) {
+  const { provider, requests } = mockWallet({ ledgerApi: replies });
+  const ledger = new CantonLedgerClient({ walletProvider: provider });
+  return { ledger, requests };
+}
+
+describe("wallet ledger transport", () => {
+  it("maps each read route to ledgerApi", async () => {
+    const { ledger, requests } = walletLedger([
+      { result: { offset: 42 } },
+      { result: connectedSynchronizersResult(SYNCHRONIZER) },
+      { result: updateByIdResult("update-1", "command-1") },
+      { result: [] },
+    ]);
+    expect(await ledger.ledgerEnd()).toBe(42);
+    expect(await ledger.connectedSynchronizers(PARTY)).toEqual([
+      {
+        synchronizerAlias: "global",
+        synchronizerId: SYNCHRONIZER,
+        permission: "PARTICIPANT_PERMISSION_SUBMISSION",
+      },
+    ]);
+    const transaction = await ledger.transactionById("update-1", [PARTY]);
+    expect(transaction.commandId).toBe("command-1");
+    await ledger.activeContracts(
+      PARTY,
+      { kind: "templates", templateIds: ["#p:M:T"] },
+      {
+        activeAtOffset: 42,
+      },
+    );
+
+    expect(requests.map((request) => request.method)).toEqual([
+      "ledgerApi",
+      "ledgerApi",
+      "ledgerApi",
+      "ledgerApi",
+    ]);
+    const params = requests.map((request) => request.params as Record<string, unknown>);
+    expect(params[0]).toEqual({ requestMethod: "get", resource: "/v2/state/ledger-end" });
+    expect(params[1]).toEqual({
+      requestMethod: "get",
+      resource: "/v2/state/connected-synchronizers",
+      query: { party: PARTY },
+    });
+    expect(params[2]).toMatchObject({
+      requestMethod: "post",
+      resource: "/v2/updates/update-by-id",
+      body: { updateId: "update-1" },
+    });
+    expect(params[3]).toMatchObject({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+      body: { activeAtOffset: 42 },
+    });
+  });
+
+  it("sends connected-synchronizers without a party with no query", async () => {
+    const { ledger, requests } = walletLedger([
+      { result: connectedSynchronizersResult(SYNCHRONIZER) },
+    ]);
+    await ledger.connectedSynchronizers();
+    expect(requests[0]!.params).toEqual({
+      requestMethod: "get",
+      resource: "/v2/state/connected-synchronizers",
+    });
+  });
+
+  it.each([
+    ["a submission", "POST", "/v2/commands/submit-and-wait-for-transaction"],
+    ["an interactive prepare", "POST", "/v2/interactive-submission/prepare"],
+    ["an execute", "POST", "/v2/interactive-submission/executeAndWaitForTransaction"],
+    ["a read route with the wrong method", "POST", "/v2/state/ledger-end"],
+    ["an unknown route", "GET", "/v2/parties"],
+  ] as const)("refuses %s before a wallet call", async (_case, method, path) => {
+    const { ledger, requests } = walletLedger([{ result: {} }]);
+    await expect(ledger.request(method, path, {})).rejects.toThrow(/wallet/);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("refuses a submit through the client before a wallet call", async () => {
+    const { ledger, requests } = walletLedger([{ result: {} }]);
+    await expect(ledger.submitAndWaitForTransaction({ actAs: [PARTY] })).rejects.toThrow(
+      /submit-and-wait-for-transaction/,
+    );
+    expect(requests).toHaveLength(0);
+  });
+
+  it("refuses a response longer than the size cap", async () => {
+    const { provider } = mockWallet({
+      ledgerApi: [{ result: { offset: 1, pad: "x".repeat(200) } }],
+    });
+    const ledger = new CantonLedgerClient({
+      walletProvider: provider,
+      bounds: { timeoutMs: 1000, maxBytes: 100 },
+    });
+    await expect(ledger.ledgerEnd()).rejects.toThrow(/100/);
+  });
+
+  it("fails when the wallet does not answer in time", async () => {
+    jest.useFakeTimers();
+    try {
+      const { provider } = mockWallet({ ledgerApi: ["hang"] });
+      const ledger = new CantonLedgerClient({
+        walletProvider: provider,
+        bounds: { timeoutMs: 1000, maxBytes: 1000 },
+      });
+      const pending = ledger.ledgerEnd();
+      const assertion = expect(pending).rejects.toThrow(/1000 ms/);
+      await jest.advanceTimersByTimeAsync(1001);
+      await assertion;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps the ledger code of a wallet error", async () => {
+    const rejection = {
+      code: -32603,
+      message: "Internal error",
+      data: { code: LIST_LIMIT_ERROR_CODE, cause: "too many" },
+    };
+    const { ledger } = walletLedger([{ result: { offset: 3 } }, { rejection }]);
+    const error = await readHoldings(ledger, PARTY).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/merge them/);
+    const cause = (error as Error).cause;
+    expect(cause).toBeInstanceOf(CantonWalletLedgerError);
+    expect(isListLimitError(cause)).toBe(true);
+    expect((cause as CantonWalletLedgerError).status).toBe(0);
+    expect((cause as Error).message).toMatch(/through the wallet/);
+    expect((cause as Error).message).not.toMatch(/HTTP/);
+    expect((cause as Error).cause).toBeInstanceOf(CantonWalletRequestError);
+  });
+
+  it("has no JSON Ledger API URL", () => {
+    const { ledger } = walletLedger([]);
+    expect(() => ledger.baseUrl).toThrow(/wallet-backed/);
+  });
+});
