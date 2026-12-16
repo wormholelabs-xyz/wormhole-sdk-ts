@@ -1,13 +1,17 @@
 import { jest } from "@jest/globals";
 import { isSignAndSendSigner } from "@wormhole-foundation/sdk-connect";
 import type { JsTransaction } from "../../src/ledger.js";
-import { CantonLedgerClient } from "../../src/ledger.js";
+import {
+  CantonLedgerClient,
+  CantonLedgerError,
+  isDefiniteLedgerRejection,
+  isInactiveContractError,
+} from "../../src/ledger.js";
 import { CantonSubmitResultUnknownError } from "../../src/signer.js";
 import type { CantonCommandEnvelope } from "../../src/unsignedTransaction.js";
 import { CantonUnsignedTransaction, buildCommandEnvelope } from "../../src/unsignedTransaction.js";
 import { CantonWalletRequestError } from "../../src/wallet.js";
 import {
-  CantonWalletInactiveContractError,
   CantonWalletSigner,
   CantonWalletVerificationError,
   connectCantonWallet,
@@ -61,12 +65,17 @@ const unsigned = (envelope: CantonCommandEnvelope) =>
 
 function walletSigner(
   replies: Record<string, WalletReply[]>,
-  options: { approvalTimeoutMs?: number; onTransaction?: (t: JsTransaction) => void } = {},
+  options: {
+    approvalTimeoutMs?: number;
+    maxAttempts?: number;
+    onTransaction?: (t: JsTransaction) => void;
+  } = {},
 ) {
   const { provider, requests } = mockWallet(replies);
   const ledger = new CantonLedgerClient({ walletProvider: provider, readAs: [PARTY] });
   const signer = new CantonWalletSigner("Canton", provider, ledger, PARTY, {
     expectedSynchronizerId: SYNCHRONIZER,
+    rebuildDelayMs: 0,
     ...options,
   });
   return { signer, requests };
@@ -76,6 +85,25 @@ const executed = (envelope: CantonCommandEnvelope, updateId: string) => ({
   prepareExecuteAndWait: { result: executedResult(envelope.commandId, updateId) },
   ledgerApi: { result: updateByIdResult(updateId, envelope.commandId) },
 });
+
+// The JSON-RPC errors of Wallet Gateway 1.14.0 (bridge-monorepo #1349, canton.test.ts): a ledger
+// error comes as -32603 with the JsCantonError in `data`.
+const CONTRACT_NOT_FOUND_BODY = {
+  code: "CONTRACT_NOT_FOUND",
+  cause: "Contract could not be found with id 00cd",
+  context: { category: "11" },
+  errorCategory: 11,
+  grpcCodeValue: 5,
+};
+const DIGEST_CONSUMED_BODY = {
+  code: "DAML_FAILURE",
+  cause: "Interpretation error: Error: User failure: digest already consumed",
+  context: { participant: "'app-user'" },
+  errorCategory: 9,
+  grpcCodeValue: 9,
+};
+const gatewayRejection = (body: { cause: string }) =>
+  Object.assign(new Error(body.cause), { code: -32603, data: body });
 
 describe("CantonWalletSigner", () => {
   it("is a SignAndSendSigner for the wallet party", () => {
@@ -168,14 +196,24 @@ describe("CantonWalletSigner", () => {
 
   it.each([
     [
-      "an inactive contract at prepare",
-      { code: -32603, message: "x", data: { code: "LOCAL_VERDICT_INACTIVE_CONTRACTS" } },
-      CantonWalletInactiveContractError,
+      "an inactive contract, no rebuild",
+      gatewayRejection(CONTRACT_NOT_FOUND_BODY),
+      CantonLedgerError,
+    ],
+    ["the redeem of a consumed VAA", gatewayRejection(DIGEST_CONSUMED_BODY), CantonLedgerError],
+    [
+      "a ledger code that leaves the result open",
+      gatewayRejection({
+        code: "SUBMISSION_ALREADY_IN_FLIGHT",
+        cause: "in flight",
+        grpcCodeValue: 6,
+      } as never),
+      CantonSubmitResultUnknownError,
     ],
     [
-      "an inactive contract at execute",
+      "an inactive contract at execute, no ledger body",
       { code: -32003, message: "CONTRACT_NOT_FOUND: gone" },
-      CantonWalletInactiveContractError,
+      CantonWalletRequestError,
     ],
     ["a user rejection", { code: 4001, message: "User rejected" }, CantonWalletRequestError],
     [
@@ -184,7 +222,7 @@ describe("CantonWalletSigner", () => {
       CantonWalletRequestError,
     ],
     [
-      "a definite refusal at prepare",
+      "a ledger code without the ledger body",
       { code: -32603, message: "x", data: { code: "DAML_FAILURE" } },
       CantonWalletRequestError,
     ],
@@ -204,6 +242,110 @@ describe("CantonWalletSigner", () => {
     expect(requests).toHaveLength(1);
     if (error instanceof CantonSubmitResultUnknownError)
       expect(error.commandId).toBe(envelope.commandId);
+  });
+
+  it("throws the redeem of a consumed VAA as the ledger's definite refusal", async () => {
+    const rejection = gatewayRejection(DIGEST_CONSUMED_BODY);
+    const { signer } = walletSigner({ prepareExecuteAndWait: [{ rejection }] });
+    const error = (await signer
+      .signAndSend([unsigned(envelopeFor(1))])
+      .catch((err: unknown) => err)) as CantonLedgerError;
+    expect(error.code).toBe("DAML_FAILURE");
+    expect(error.status).toBe(400);
+    expect(JSON.parse(error.body)).toEqual(DIGEST_CONSUMED_BODY);
+    expect(isDefiniteLedgerRejection(error)).toBe(true);
+    expect((error.cause as CantonWalletRequestError).cause).toBe(rejection);
+  });
+
+  it("rebuilds after an inactive contract and sends it again under the first command id", async () => {
+    const first = envelopeFor(1);
+    const rebuilt = envelopeFor(2);
+    const { signer, requests } = walletSigner({
+      prepareExecuteAndWait: [
+        { rejection: gatewayRejection(CONTRACT_NOT_FOUND_BODY) },
+        { result: executedResult(first.commandId, "update-2") },
+      ],
+      ledgerApi: [{ result: updateByIdResult("update-2", first.commandId) }],
+    });
+    let rebuilds = 0;
+    const tx = new CantonUnsignedTransaction(
+      first,
+      "Testnet",
+      "Canton",
+      "publish",
+      false,
+      async () => {
+        rebuilds++;
+        return rebuilt;
+      },
+    );
+    expect(await signer.signAndSend([tx])).toEqual(["update-2"]);
+    expect(rebuilds).toBe(1);
+    const submits = requests.filter((request) => request.method === "prepareExecuteAndWait");
+    expect(submits).toHaveLength(2);
+    const { userId: _userId, ...rebuiltParams } = rebuilt;
+    expect(submits[1]!.params).toEqual({ ...rebuiltParams, commandId: first.commandId });
+  });
+
+  it("rebuilds after an inactive contract that the wallet reports without the ledger body", async () => {
+    const first = envelopeFor(1);
+    const { signer } = walletSigner({
+      prepareExecuteAndWait: [
+        { rejection: { code: -32003, message: "LOCAL_VERDICT_LOCKED_CONTRACTS: locked" } },
+        { result: executedResult(first.commandId, "update-3") },
+      ],
+      ledgerApi: [{ result: updateByIdResult("update-3", first.commandId) }],
+    });
+    const tx = new CantonUnsignedTransaction(
+      first,
+      "Testnet",
+      "Canton",
+      "publish",
+      false,
+      async () => envelopeFor(3),
+    );
+    expect(await signer.signAndSend([tx])).toEqual(["update-3"]);
+  });
+
+  it("gives up after the maximum number of attempts with the ledger error", async () => {
+    const rejection = { rejection: gatewayRejection(CONTRACT_NOT_FOUND_BODY) };
+    const { signer, requests } = walletSigner(
+      { prepareExecuteAndWait: [rejection, rejection, rejection] },
+      { maxAttempts: 3 },
+    );
+    let rebuilds = 0;
+    const tx = new CantonUnsignedTransaction(
+      envelopeFor(1),
+      "Testnet",
+      "Canton",
+      "publish",
+      false,
+      async () => {
+        rebuilds++;
+        return envelopeFor(1);
+      },
+    );
+    const error = await signer.signAndSend([tx]).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(CantonLedgerError);
+    expect(isInactiveContractError(error)).toBe(true);
+    expect(requests).toHaveLength(3);
+    expect(rebuilds).toBe(2);
+  });
+
+  it("refuses a rebuilt envelope for another party before it is sent", async () => {
+    const { signer, requests } = walletSigner({
+      prepareExecuteAndWait: [{ rejection: gatewayRejection(CONTRACT_NOT_FOUND_BODY) }],
+    });
+    const tx = new CantonUnsignedTransaction(
+      envelopeFor(1),
+      "Testnet",
+      "Canton",
+      "publish",
+      false,
+      async () => envelopeFor(2, { actAs: [OTHER_PARTY] }),
+    );
+    await expect(signer.signAndSend([tx])).rejects.toThrow(/not as the wallet party/);
+    expect(requests).toHaveLength(1);
   });
 
   it("is unknown for a malformed wallet result", async () => {
@@ -261,6 +403,8 @@ describe("CantonWalletSigner", () => {
 
   it.each([
     ["an approval timeout of zero", { approvalTimeoutMs: 0 }, /approvalTimeoutMs/],
+    ["zero attempts", { maxAttempts: 0 }, /maxAttempts/],
+    ["a negative rebuild delay", { rebuildDelayMs: -1 }, /rebuildDelayMs/],
     ["a bad party", { party: "alice" }, /party id/],
     [
       "an empty expected synchronizer",
@@ -274,7 +418,13 @@ describe("CantonWalletSigner", () => {
       party: PARTY,
       expectedSynchronizerId: SYNCHRONIZER,
       ...override,
-    } as { party: string; expectedSynchronizerId: string; approvalTimeoutMs?: number };
+    } as {
+      party: string;
+      expectedSynchronizerId: string;
+      approvalTimeoutMs?: number;
+      maxAttempts?: number;
+      rebuildDelayMs?: number;
+    };
     expect(() => new CantonWalletSigner("Canton", provider, ledger, party, options)).toThrow(
       message,
     );
@@ -284,7 +434,11 @@ describe("CantonWalletSigner", () => {
 describe("connectCantonWallet", () => {
   it("connects the primary account on the expected synchronizer", async () => {
     const { provider, requests } = mockWallet({
-      getPrimaryAccount: [{ result: walletAccount() }],
+      listAccounts: [
+        {
+          result: [walletAccount({ primary: false, partyId: OTHER_PARTY }), walletAccount()],
+        },
+      ],
       ledgerApi: [{ result: connectedSynchronizersResult(SYNCHRONIZER, OTHER_SYNCHRONIZER) }],
     });
     const connection = await connectCantonWallet(provider, {
@@ -293,6 +447,7 @@ describe("connectCantonWallet", () => {
     expect(connection.party).toBe(PARTY);
     expect(connection.signer.address()).toBe(PARTY);
     expect(connection.ledger.readAs).toEqual([PARTY]);
+    expect(requests[0]!.method).toBe("listAccounts");
     expect(requests[1]!.params).toEqual({
       requestMethod: "get",
       resource: "/v2/state/connected-synchronizers",
@@ -317,13 +472,32 @@ describe("connectCantonWallet", () => {
       [SYNCHRONIZER, `${SYNCHRONIZER}::34-0`],
       /found 2/,
     ],
+    ["no account", [], [SYNCHRONIZER], /no account/],
   ])("refuses %s", async (_case, accounts, synchronizers, message) => {
     const { provider } = mockWallet({
-      getPrimaryAccount: accounts.map((account) => ({ result: account })),
+      listAccounts: [{ result: accounts }],
       ledgerApi: [{ result: connectedSynchronizersResult(...synchronizers) }],
     });
     await expect(
       connectCantonWallet(provider, { expectedSynchronizerId: SYNCHRONIZER }),
     ).rejects.toThrow(message);
+  });
+
+  it("takes the first account when none is primary", async () => {
+    const { provider } = mockWallet({
+      listAccounts: [{ result: [walletAccount({ primary: false })] }],
+      ledgerApi: [{ result: connectedSynchronizersResult(SYNCHRONIZER) }],
+    });
+    const connection = await connectCantonWallet(provider, {
+      expectedSynchronizerId: SYNCHRONIZER,
+    });
+    expect(connection.party).toBe(PARTY);
+  });
+
+  it("refuses a listAccounts answer that is not a list", async () => {
+    const { provider } = mockWallet({ listAccounts: [{ result: walletAccount() }] });
+    await expect(
+      connectCantonWallet(provider, { expectedSynchronizerId: SYNCHRONIZER }),
+    ).rejects.toThrow(/not a list/);
   });
 });

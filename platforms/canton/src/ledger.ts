@@ -636,17 +636,85 @@ export const WALLET_LEDGER_READ_ROUTES: ReadonlySet<string> = new Set([
   "POST /v2/updates/update-by-id",
 ]);
 
+// The HTTP status of each gRPC status code (the grpc-gateway mapping); the JSON Ledger API answers
+// with the same statuses.
+const HTTP_STATUS_OF_GRPC_CODE: Readonly<Record<number, number>> = {
+  1: 499,
+  2: 500,
+  3: 400,
+  4: 504,
+  5: 404,
+  6: 409,
+  7: 403,
+  8: 429,
+  9: 400,
+  10: 409,
+  11: 400,
+  12: 501,
+  13: 500,
+  14: 503,
+  15: 500,
+  16: 401,
+};
+const HTTP_STATUS_OF_UNKNOWN_GRPC_CODE = 500;
+
+/** The JsCantonError fields that a wallet forwards in the data of a JSON-RPC error */
+interface ForwardedLedgerErrorBody {
+  code: string;
+  cause: unknown;
+  grpcCodeValue?: unknown;
+}
+
+function forwardedLedgerErrorBody(data: unknown): ForwardedLedgerErrorBody | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const body = data as Record<string, unknown>;
+  if (typeof body["code"] !== "string" || !("cause" in body)) return undefined;
+  return body as unknown as ForwardedLedgerErrorBody;
+}
+
 /**
- * A ledger error that the wallet forwarded. `status` is 0 and `code` is the ledger code of the
- * wallet error's data. The cause is the CantonWalletRequestError.
+ * A ledger error that the wallet forwarded: the data of its JSON-RPC error is the JsCantonError
+ * that the JSON Ledger API would have answered. `status` is the HTTP status of its gRPC code, so
+ * isDefiniteLedgerRejection, isInactiveContractError and isDuplicateCommandError classify it as
+ * an HTTP answer. The cause is the CantonWalletRequestError.
  */
 export class CantonWalletLedgerError extends CantonLedgerError {
-  constructor(method: string, path: string, walletError: CantonWalletRequestError) {
-    super(method, path, 0, walletError.walletMessage, walletError.data, { cause: walletError });
+  constructor(
+    method: string,
+    path: string,
+    walletError: CantonWalletRequestError,
+    body: ForwardedLedgerErrorBody,
+  ) {
+    const status =
+      HTTP_STATUS_OF_GRPC_CODE[Number(body.grpcCodeValue)] ?? HTTP_STATUS_OF_UNKNOWN_GRPC_CODE;
+    super(method, path, status, JSON.stringify(body), body, { cause: walletError });
     this.name = "CantonWalletLedgerError";
-    this.message = `${method} ${path} through the wallet failed: ${errorBodyExcerpt(
-      walletError.walletMessage,
+    this.message = `${method} ${path} through the wallet failed: ${body.code}: ${errorBodyExcerpt(
+      String(body.cause),
     )}`;
+  }
+}
+
+/** The ledger error that a failed wallet request carries; undefined for any other wallet failure */
+export function ledgerErrorOfWalletFailure(
+  method: string,
+  path: string,
+  walletError: CantonWalletRequestError,
+): CantonWalletLedgerError | undefined {
+  const body = forwardedLedgerErrorBody(walletError.data);
+  return body ? new CantonWalletLedgerError(method, path, walletError, body) : undefined;
+}
+
+/** Older wallets return the response body as JSON text in `response`; newer ones return the JSON */
+function unwrapWalletLedgerResponse(response: unknown, what: string): unknown {
+  if (typeof response !== "object" || response === null || Array.isArray(response)) return response;
+  const fields = Object.keys(response);
+  const text = (response as Record<string, unknown>)["response"];
+  if (fields.length !== 1 || typeof text !== "string") return response;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${what}: the wallet returned a response text that is not JSON`);
   }
 }
 
@@ -693,11 +761,11 @@ export class WalletLedgerTransport implements CantonLedgerTransport {
       );
     } catch (err) {
       if (err instanceof CantonWalletRequestError)
-        throw new CantonWalletLedgerError(method, resource, err);
+        throw ledgerErrorOfWalletFailure(method, resource, err) ?? err;
       throw err;
     }
     checkSerializedResponseLength(response, bounds.maxBytes, `${method} ${resource}`);
-    return response;
+    return unwrapWalletLedgerResponse(response, `${method} ${resource}`);
   }
 }
 

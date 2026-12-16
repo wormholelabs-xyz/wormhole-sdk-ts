@@ -6,13 +6,24 @@ import type {
   TxHash,
   UnsignedTransaction,
 } from "@wormhole-foundation/sdk-connect";
-import { LEDGER_REQUEST_TIMEOUT_MS, WALLET_APPROVAL_TIMEOUT_MS } from "./constants.js";
+import {
+  LEDGER_REQUEST_TIMEOUT_MS,
+  SUBMIT_MAX_ATTEMPTS,
+  SUBMIT_REBUILD_DELAY_MS,
+  WALLET_APPROVAL_TIMEOUT_MS,
+} from "./constants.js";
 import type { CantonLedgerClientSharedOptions, JsTransaction } from "./ledger.js";
-import { CantonLedgerClient } from "./ledger.js";
+import {
+  CantonLedgerClient,
+  isDefiniteLedgerRejection,
+  isDuplicateCommandError,
+  isInactiveContractError,
+  ledgerErrorOfWalletFailure,
+} from "./ledger.js";
 import { CantonSubmitResultUnknownError } from "./signer.js";
 import type { CantonChains } from "./types.js";
 import { _platform, parseCantonPartyId } from "./types.js";
-import type { CantonUnsignedTransaction } from "./unsignedTransaction.js";
+import type { CantonCommandEnvelope, CantonUnsignedTransaction } from "./unsignedTransaction.js";
 import { checkCommandEnvelope } from "./unsignedTransaction.js";
 import type { CantonWalletProvider } from "./wallet.js";
 import {
@@ -30,22 +41,33 @@ function logicalSynchronizerId(synchronizerId: string): string {
   return synchronizerId.replace(PHYSICAL_SYNCHRONIZER_SUFFIX, "");
 }
 
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+const WALLET_SUBMIT_PATH = "prepareExecuteAndWait (wallet)";
+
 /**
- * The wallet refused the command because a contract of it was archived, replaced or locked. The
- * command did not commit. A freshly built transaction can succeed; it needs a new approval.
+ * The error that a failed prepareExecuteAndWait leaves to its caller. A ledger error that the
+ * wallet forwarded is a CantonWalletLedgerError: a definite refusal, a duplicate or an inactive
+ * contract is rethrown as it is; any other ledger code leaves the result unknown. A wallet failure
+ * without a ledger error is classified by classifyWalletSubmitFailure.
  */
-export class CantonWalletInactiveContractError extends Error {
-  constructor(
-    readonly commandId: string,
-    cause: CantonWalletRequestError,
-  ) {
-    super(
-      `Command ${commandId} did not commit: a contract of it is no longer active. ` +
-        `Build the transaction again and send it for a new approval.`,
-      { cause },
-    );
-    this.name = "CantonWalletInactiveContractError";
+export function walletSubmitError(commandId: string, err: unknown): Error {
+  if (err instanceof CantonWalletRequestError) {
+    const ledgerError = ledgerErrorOfWalletFailure("POST", WALLET_SUBMIT_PATH, err);
+    if (ledgerError) {
+      if (
+        isDefiniteLedgerRejection(ledgerError) ||
+        isDuplicateCommandError(ledgerError) ||
+        isInactiveContractError(ledgerError)
+      )
+        return ledgerError;
+      return new CantonSubmitResultUnknownError(commandId, ledgerError);
+    }
+    if (classifyWalletSubmitFailure(err) !== "unknown") return err;
   }
+  return new CantonSubmitResultUnknownError(commandId, err);
 }
 
 /**
@@ -71,19 +93,25 @@ export interface CantonWalletSignerOptions {
   expectedSynchronizerId: string;
   /** Wait for the user's approval of one transaction (default WALLET_APPROVAL_TIMEOUT_MS) */
   approvalTimeoutMs?: number;
+  /** Submissions of one transaction, rebuilds included (default SUBMIT_MAX_ATTEMPTS); each one is an approval */
+  maxAttempts?: number;
+  /** Milliseconds to wait before the first rebuild (default SUBMIT_REBUILD_DELAY_MS); the n-th waits n times as long */
+  rebuildDelayMs?: number;
   /** Called with each committed transaction, as the party reads it */
   onTransaction?: (transaction: JsTransaction) => void;
 }
 
 /**
  * Signer for the party of a CIP-0103 wallet. Each transaction goes to prepareExecuteAndWait; the
- * user approves it in the wallet. After execution the signer reads the transaction through the
- * wallet and checks its command id and synchronizer. A failed transaction stops the send. On an
- * inactive contract the caller builds the transaction again, for a new approval.
+ * user approves it in the wallet. When the ledger reports an inactive or locked contract and the
+ * transaction has a rebuild function, the signer waits, rebuilds it and sends it again under the
+ * first command id, a bounded number of times; each submission asks for a new approval. After
+ * execution the signer reads the transaction through the wallet and checks its command id and
+ * synchronizer. A failed transaction stops the send.
  *
- * Errors: CantonWalletInactiveContractError and CantonWalletRequestError mean the command did not
- * commit. CantonSubmitResultUnknownError means it may have committed or may still commit; a wallet
- * request cannot be cancelled, so a late approval can commit after the timeout.
+ * Errors (see walletSubmitError): a CantonLedgerError or a CantonWalletRequestError means the
+ * command did not commit. CantonSubmitResultUnknownError means it may have committed or may still
+ * commit; a wallet request cannot be cancelled, so a late approval can commit after the timeout.
  * CantonWalletVerificationError means it committed.
  */
 export class CantonWalletSigner<N extends Network, C extends CantonChains>
@@ -91,6 +119,8 @@ export class CantonWalletSigner<N extends Network, C extends CantonChains>
 {
   private readonly expectedSynchronizerId: string;
   private readonly approvalTimeoutMs: number;
+  private readonly maxAttempts: number;
+  private readonly rebuildDelayMs: number;
 
   constructor(
     private readonly _chain: C,
@@ -112,6 +142,12 @@ export class CantonWalletSigner<N extends Network, C extends CantonChains>
       throw new Error(
         `approvalTimeoutMs must be a positive integer, got ${this.approvalTimeoutMs}`,
       );
+    this.maxAttempts = options.maxAttempts ?? SUBMIT_MAX_ATTEMPTS;
+    if (!Number.isSafeInteger(this.maxAttempts) || this.maxAttempts < 1)
+      throw new Error(`maxAttempts must be a positive integer, got ${this.maxAttempts}`);
+    this.rebuildDelayMs = options.rebuildDelayMs ?? SUBMIT_REBUILD_DELAY_MS;
+    if (!Number.isSafeInteger(this.rebuildDelayMs) || this.rebuildDelayMs < 0)
+      throw new Error(`rebuildDelayMs must not be negative, got ${this.rebuildDelayMs}`);
   }
 
   chain(): C {
@@ -128,8 +164,7 @@ export class CantonWalletSigner<N extends Network, C extends CantonChains>
     return updateIds;
   }
 
-  private checkEnvelopeForWallet(tx: CantonUnsignedTransaction<N, C>): void {
-    const envelope = tx.transaction;
+  private checkEnvelopeForWallet(envelope: CantonCommandEnvelope): void {
     checkCommandEnvelope(envelope);
     if (envelope.actAs.length !== 1)
       throw new Error(
@@ -148,26 +183,33 @@ export class CantonWalletSigner<N extends Network, C extends CantonChains>
   }
 
   private async sendOne(tx: CantonUnsignedTransaction<N, C>): Promise<TxHash> {
-    this.checkEnvelopeForWallet(tx);
-    const { userId: _userId, ...walletParams } = tx.transaction;
-    const commandId = walletParams.commandId;
+    let envelope = tx.transaction;
+    this.checkEnvelopeForWallet(envelope);
+    const commandId = envelope.commandId;
 
     let walletResult: unknown;
-    try {
-      walletResult = await requestFromWallet(
-        this.walletProvider,
-        "prepareExecuteAndWait",
-        walletParams,
-        this.approvalTimeoutMs,
-      );
-    } catch (err) {
-      if (err instanceof CantonWalletRequestError) {
-        const outcome = classifyWalletSubmitFailure(err);
-        if (outcome === "inactiveContract")
-          throw new CantonWalletInactiveContractError(commandId, err);
-        if (outcome === "notCommitted") throw err;
+    for (let attempt = 1; ; attempt++) {
+      const { userId: _userId, ...walletParams } = envelope;
+      try {
+        walletResult = await requestFromWallet(
+          this.walletProvider,
+          "prepareExecuteAndWait",
+          { ...walletParams, commandId },
+          this.approvalTimeoutMs,
+        );
+        break;
+      } catch (err) {
+        const error = walletSubmitError(commandId, err);
+        const rebuildable =
+          !(error instanceof CantonSubmitResultUnknownError) &&
+          isInactiveContractError(error) &&
+          tx.rebuild !== undefined &&
+          attempt < this.maxAttempts;
+        if (!rebuildable) throw error;
+        if (this.rebuildDelayMs > 0) await sleep(this.rebuildDelayMs * attempt);
+        envelope = await tx.rebuild!();
+        this.checkEnvelopeForWallet(envelope);
       }
-      throw new CantonSubmitResultUnknownError(commandId, err);
     }
 
     let updateId: string;
@@ -219,24 +261,35 @@ export interface CantonWalletConnection {
 }
 
 /**
- * Connects the primary account of a CIP-0103 wallet. The account must be allocated and enabled,
- * and the party must be connected to the expected synchronizer exactly once. Use the ledger client
- * as the chain's rpc: platform.getChain("Canton", connection.ledger).
+ * Connects the primary account of a CIP-0103 wallet (the first account when none is primary). The
+ * account must be allocated and enabled, and the party must be connected to the expected
+ * synchronizer exactly once. With @canton-network/dapp-sdk, pass dappSdk.getConnectedProvider()
+ * after dappSdk.connect(). Use the ledger client as the chain's rpc:
+ * platform.getChain("Canton", connection.ledger).
  */
 export async function connectCantonWallet(
   walletProvider: CantonWalletProvider,
   options: ConnectCantonWalletOptions,
 ): Promise<CantonWalletConnection> {
-  const { chain, expectedSynchronizerId, approvalTimeoutMs, onTransaction, ...ledgerOptions } =
-    options;
-  const account = parseWalletAccount(
-    await requestFromWallet(
-      walletProvider,
-      "getPrimaryAccount",
-      undefined,
-      ledgerOptions.bounds?.timeoutMs ?? LEDGER_REQUEST_TIMEOUT_MS,
-    ),
+  const {
+    chain,
+    expectedSynchronizerId,
+    approvalTimeoutMs,
+    maxAttempts,
+    rebuildDelayMs,
+    onTransaction,
+    ...ledgerOptions
+  } = options;
+  const listed = await requestFromWallet(
+    walletProvider,
+    "listAccounts",
+    undefined,
+    ledgerOptions.bounds?.timeoutMs ?? LEDGER_REQUEST_TIMEOUT_MS,
   );
+  if (!Array.isArray(listed)) throw new Error("The wallet's listAccounts answer is not a list");
+  const accounts = listed.map((entry) => parseWalletAccount(entry));
+  const account = accounts.find(({ primary }) => primary) ?? accounts[0];
+  if (!account) throw new Error("The wallet has no account");
   if (account.disabled) throw new Error(`The wallet account ${account.partyId} is disabled`);
   if (account.status !== "allocated")
     throw new Error(
@@ -267,6 +320,8 @@ export async function connectCantonWallet(
     {
       expectedSynchronizerId,
       ...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
+      ...(maxAttempts === undefined ? {} : { maxAttempts }),
+      ...(rebuildDelayMs === undefined ? {} : { rebuildDelayMs }),
       ...(onTransaction === undefined ? {} : { onTransaction }),
     },
   );

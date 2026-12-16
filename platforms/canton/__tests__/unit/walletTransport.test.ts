@@ -145,10 +145,47 @@ describe("wallet ledger transport", () => {
     const cause = (error as Error).cause;
     expect(cause).toBeInstanceOf(CantonWalletLedgerError);
     expect(isListLimitError(cause)).toBe(true);
-    expect((cause as CantonWalletLedgerError).status).toBe(0);
-    expect((cause as Error).message).toMatch(/through the wallet/);
-    expect((cause as Error).message).not.toMatch(/HTTP/);
+    // No gRPC code: the status of an unknown code.
+    expect((cause as CantonWalletLedgerError).status).toBe(500);
+    expect((cause as Error).message).toMatch(/through the wallet failed: JSON_API_MAXIMUM/);
     expect((cause as Error).cause).toBeInstanceOf(CantonWalletRequestError);
+  });
+
+  it("answers a ledger error as the JSON Ledger API would, with the status of its gRPC code", async () => {
+    // Wallet Gateway 1.14.0 for an update id the party cannot see (bridge-monorepo #1349).
+    const body = {
+      code: "UPDATE_NOT_FOUND",
+      cause: "Update not found, or not visible.",
+      context: {},
+      grpcCodeValue: 5,
+    };
+    const { ledger } = walletLedger([
+      { rejection: Object.assign(new Error(body.cause), { code: -32603, data: body }) },
+    ]);
+    const error = (await ledger
+      .transactionById("update-9", [PARTY])
+      .catch((err: unknown) => err)) as CantonWalletLedgerError;
+    expect(error).toBeInstanceOf(CantonWalletLedgerError);
+    expect(error.status).toBe(404);
+    expect(error.code).toBe("UPDATE_NOT_FOUND");
+    expect(JSON.parse(error.body)).toEqual(body);
+  });
+
+  it.each([
+    ["a JSON-RPC error without data", { code: -32603, message: "down" }],
+    ["data without a ledger cause", { code: -32603, message: "x", data: { code: "X" } }],
+  ])("throws %s as the wallet's own error", async (_case, rejection) => {
+    const { ledger } = walletLedger([{ rejection }]);
+    const error = await ledger.ledgerEnd().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(CantonWalletRequestError);
+    expect(error).not.toBeInstanceOf(CantonWalletLedgerError);
+  });
+
+  it("unwraps a response that an older wallet returns as text", async () => {
+    const { ledger } = walletLedger([{ result: { response: '{"offset":7}' } }]);
+    expect(await ledger.ledgerEnd()).toBe(7);
+    const broken = walletLedger([{ result: { response: "not json" } }]);
+    await expect(broken.ledger.ledgerEnd()).rejects.toThrow(/not JSON/);
   });
 
   it("has no JSON Ledger API URL", () => {
