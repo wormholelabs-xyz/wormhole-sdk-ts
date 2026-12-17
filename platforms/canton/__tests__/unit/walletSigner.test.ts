@@ -479,7 +479,7 @@ describe("CantonWalletSigner", () => {
     ],
   ])("refuses %s at construction", (_case, override, message) => {
     const { provider } = mockWallet({});
-    const ledger = new CantonLedgerClient({ walletProvider: provider });
+    const ledger = new CantonLedgerClient({ walletProvider: provider, readAs: [PARTY] });
     const { party, ...options } = {
       party: PARTY,
       expectedSynchronizerId: SYNCHRONIZER,
