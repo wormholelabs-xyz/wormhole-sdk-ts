@@ -127,6 +127,15 @@ describe("classifyWalletSubmitFailure", () => {
       },
       "inactiveContract",
     ],
+    [
+      "an inactive contract at execute, as Wallet Gateway 1.14.0 and dapp-sdk 1.10.0 sent it",
+      {
+        code: -32003,
+        message:
+          "Transaction with commandId ntt-private-send-a7424de38ad37c2c9920ad448c6797032011f607090ce2eb400c221e2e82259d failed to execute: LOCAL_VERDICT_INACTIVE_CONTRACTS: Rejected transaction is referring to inactive contracts ",
+      },
+      "inactiveContract",
+    ],
     ["a user rejection", { code: 4001, message: "User rejected" }, "notCommitted"],
     ["a refusal of the wallet", { code: -32003, message: "DAML_FAILURE: boom" }, "notCommitted"],
     [
