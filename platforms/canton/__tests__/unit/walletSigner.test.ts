@@ -228,6 +228,45 @@ describe("CantonWalletSigner", () => {
     ],
     ["an unsupported method", { code: 4200, message: "x" }, CantonWalletRequestError],
     [
+      "a refusal at execute, as dapp-sdk reports it",
+      {
+        code: -32003,
+        message: "Transaction with commandId c failed to execute: DAML_AUTHORIZATION_ERROR: x",
+      },
+      CantonWalletRequestError,
+    ],
+    [
+      "an inactive contract at execute, as dapp-sdk reports it, no rebuild",
+      {
+        code: -32003,
+        message:
+          "Transaction with commandId c failed to execute: LOCAL_VERDICT_INACTIVE_CONTRACTS: x",
+      },
+      CantonWalletRequestError,
+    ],
+    [
+      "a ledger timeout the wallet calls rejected",
+      {
+        code: -32003,
+        message: "Transaction with commandId c failed to execute: REQUEST_TIME_OUT: x",
+      },
+      CantonSubmitResultUnknownError,
+    ],
+    [
+      "a duplicate the wallet calls rejected, without the ledger body",
+      {
+        code: -32003,
+        message: "Transaction with commandId c failed to execute: DUPLICATE_COMMAND: exists",
+      },
+      CantonSubmitResultUnknownError,
+    ],
+    [
+      "a failure with no error",
+      { code: -32003, message: "Transaction with commandId c failed to execute." },
+      CantonSubmitResultUnknownError,
+    ],
+    ["a disconnected wallet", { code: 4900, message: "x" }, CantonSubmitResultUnknownError],
+    [
       "a gateway that stopped waiting",
       { code: -32002, message: "x" },
       CantonSubmitResultUnknownError,
