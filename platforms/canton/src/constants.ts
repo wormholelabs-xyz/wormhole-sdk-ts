@@ -110,6 +110,11 @@ export const SUBMIT_MAX_ATTEMPTS = 3;
  */
 export const SUBMIT_REBUILD_DELAY_MS = 1_000;
 /**
+ * Wait for the user to approve a wallet transaction. Above the 5 minutes that dapp-sdk and the
+ * wallet gateway wait, so the wallet answers first.
+ */
+export const WALLET_APPROVAL_TIMEOUT_MS = 6 * 60_000;
+/**
  * Holdings read for one party before the reader refuses. The participant applies a limit of its
  * own first: an active-contracts response has at most `http-list-max-elements-limit` elements
  * (default 200), so this bound is reached only on a participant with a raised limit.
@@ -139,3 +144,21 @@ export const coreDisclosureServiceUrls: { readonly [N in Network]?: string } = {
 export const DISCLOSURE_REQUEST_TIMEOUT_MS = 15_000;
 /** Size cap of a disclosure service response; one entry is one created event blob */
 export const DISCLOSURE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Timeout of a request to a token registry's off-ledger API */
+export const REGISTRY_REQUEST_TIMEOUT_MS = 15_000;
+/** Size cap of a token registry response; one disclosed contract is one created event blob */
+export const REGISTRY_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+/** Disclosed contracts one registry choice context may hold before the client refuses */
+export const REGISTRY_DISCLOSED_CONTRACTS_MAX = 32;
+
+/** CIP-0056 AllocationFactory interface, by package-name reference */
+export const ALLOCATION_FACTORY_INTERFACE_ID =
+  "#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationFactory";
+/** CIP-0056 Allocation interface, by package-name reference */
+export const ALLOCATION_INTERFACE_ID =
+  "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation";
+/** "<module>:<entity>" of the CIP-0056 Allocation interface */
+export const ALLOCATION_INTERFACE_MODULE_AND_ENTITY = "Splice.Api.Token.AllocationV1:Allocation";
+/** Allocations read for one party before the reader refuses */
+export const ALLOCATIONS_MAX = 1000;

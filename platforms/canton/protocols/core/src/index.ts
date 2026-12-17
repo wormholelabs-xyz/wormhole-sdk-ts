@@ -6,4 +6,5 @@ registerProtocol(_platform, "WormholeCore", CantonWormholeCore);
 
 export * from "./core.js";
 export * from "./coreContracts.js";
+export * from "./fees.js";
 export * from "./messages.js";

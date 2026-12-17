@@ -12,6 +12,7 @@ import {
   decodeEmitter,
   decodeEmitterRegistry,
   decodePublishMessageResult,
+  decodeReplayRootRegistry,
   claimReplayRootArgument,
   feeAllocationArgument,
   parseAndVerifyVaaArgument,
@@ -62,8 +63,17 @@ describe("record layouts against recorded blobs", () => {
       guardianSetIndex: 0,
       guardianSets: new Map([[0, { addresses: [SANDBOX_GUARDIAN_ADDRESS] }]]),
       messageFee: 0n,
+      feeInstrument: { admin: SANDBOX_CORE_STATE.payload.feeInstrument.admin, id: "TestCoin" },
       feeRecipient: SANDBOX_FEE,
     });
+  });
+
+  it("rejects a CoreState without a fee instrument", () => {
+    const payload = clone(SANDBOX_CORE_STATE.payload);
+    payload.feeInstrument = null;
+    expect(() => decodeCoreState(payload)).toThrow(/CoreState.feeInstrument: expected an object/);
+    payload.feeInstrument = { admin: SANDBOX_FEE, id: 7 };
+    expect(() => decodeCoreState(payload)).toThrow(/Text: expected a string/);
   });
 
   const governanceTimestamps: Array<[string, string | undefined, number | undefined]> = [
@@ -122,6 +132,24 @@ describe("record layouts against recorded blobs", () => {
     expect(() => decodeEmitterRegistry(payload)).toThrow(/registrationFee: expected 1 to/);
     payload.registrationFee = "10000000000000000";
     expect(decodeEmitterRegistry(payload).registrationFee).toBe(10000000000000000n);
+  });
+
+  it("decodes a ReplayRootRegistry and bounds its claim fee", () => {
+    const payload = {
+      guardianGovernance: SANDBOX_GG,
+      onboardingFeeAdmin: SANDBOX_FEE,
+      claimFee: "25",
+    };
+    expect(decodeReplayRootRegistry(payload)).toEqual({
+      guardianGovernance: SANDBOX_GG,
+      claimFee: 25n,
+    });
+    expect(() => decodeReplayRootRegistry({ ...payload, claimFee: "0" })).toThrow(
+      /claimFee: expected 1 to 10000000000000000, got 0/,
+    );
+    expect(() => decodeReplayRootRegistry({ ...payload, claimFee: "10000000000000001" })).toThrow(
+      /claimFee: expected 1 to/,
+    );
   });
 
   // A layout that disagrees with the Daml source must fail, never shift fields.
@@ -423,9 +451,19 @@ describe("choice arguments", () => {
     expect(
       (claimReplayRootArgument({ ...input, namespace: "\u{1F600}".repeat(128) }) as any).namespace,
     ).toBe("\u{1F600}".repeat(128));
-    expect(() =>
-      claimReplayRootArgument({ ...input, namespace: "wormhole-core:replay-roots" }),
-    ).toThrow(/namespace wormhole-core:replay-roots is reserved for the core/);
+    // The core owns the whole prefix (checkReplayNamespaceIsOutsideTheCore), not two names only.
+    for (const namespace of [
+      "wormhole-core:replay-roots",
+      "wormhole-core:governance",
+      "wormhole-core:",
+      "wormhole-core:anything",
+    ])
+      expect(() => claimReplayRootArgument({ ...input, namespace })).toThrow(
+        new RegExp(`namespace ${namespace} is reserved for the core`),
+      );
+    expect(
+      (claimReplayRootArgument({ ...input, namespace: "wormhole-core" }) as any).namespace,
+    ).toBe("wormhole-core");
   });
 
   it("refuses a ClaimReplayRoot whose consumer is guardianGovernance", () => {

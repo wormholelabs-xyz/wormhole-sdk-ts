@@ -30,25 +30,33 @@ export interface DamlTuple2Json<A extends DamlJson = DamlJson, B extends DamlJso
 }
 
 /**
- * Byte types of Wormhole.Core.Bytes and their width rules. A number is an exact byte width;
- * `min` is a minimum byte width; undefined is any whole number of bytes.
+ * Hex types of Wormhole.Core.Bytes and their width rules. A number is an exact byte width;
+ * `min` is a minimum byte width; undefined is any whole number of bytes. `nibbles` is a range of
+ * hex digits: the digest prefix and suffix of a replay trie node are not whole bytes.
  */
 export const damlByteTypes = {
   HexBytes: undefined,
   MessagePayload: undefined,
   EncodedVaa: { min: 57 },
   VaaDigest: 32,
+  VaaSequence: 8,
   EmitterAddress: 32,
   UniversalAddress: 32,
   GuardianAddress: 20,
   GuardianPublicKey: 65,
   EcdsaSignatureR: 32,
   EcdsaSignatureS: 32,
-} as const satisfies Record<string, number | { min: number } | undefined>;
+  DigestNibblePrefix: { nibbles: [0, 63] },
+  DigestNibbleSuffix: { nibbles: [1, 64] },
+} as const satisfies Record<
+  string,
+  number | { min: number } | { nibbles: readonly [number, number] } | undefined
+>;
 
 export type DamlByteType = keyof typeof damlByteTypes;
 
 const LOWERCASE_HEX_BYTES = /^(?:[0-9a-f]{2})*$/;
+const LOWERCASE_HEX_NIBBLES = /^[0-9a-f]*$/;
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = 2n ** 63n - 1n;
 // Daml Decimal: Numeric 10, at most 38 digits, 10 of them after the point.
@@ -59,9 +67,20 @@ function describe(value: unknown): string {
   return text === undefined ? String(value) : text.slice(0, 80);
 }
 
-function checkByteWidth(type: string, byteLength: number): void {
-  if (!(type in damlByteTypes)) return;
-  const rule = damlByteTypes[type as DamlByteType];
+/** Checks lowercase hex against the rule of its type; a type outside the table is whole bytes */
+function checkHexOfType(type: string, hex: string): void {
+  const rule = type in damlByteTypes ? damlByteTypes[type as DamlByteType] : undefined;
+  if (typeof rule === "object" && "nibbles" in rule) {
+    const [min, max] = rule.nibbles;
+    if (!LOWERCASE_HEX_NIBBLES.test(hex))
+      throw new Error(`${type}: not lowercase hex digits without 0x`);
+    if (hex.length < min || hex.length > max)
+      throw new Error(`${type}: expected ${min} to ${max} hex digits, got ${hex.length}`);
+    return;
+  }
+  if (!LOWERCASE_HEX_BYTES.test(hex))
+    throw new Error(`${type}: not whole bytes of lowercase hex without 0x`);
+  const byteLength = hex.length / 2;
   if (typeof rule === "number" && byteLength !== rule)
     throw new Error(`${type}: expected ${rule} bytes, got ${byteLength}`);
   if (typeof rule === "object" && byteLength < rule.min)
@@ -74,37 +93,38 @@ function checkGuardianPublicKey(type: string, hex: string): void {
 }
 
 /**
- * Encodes bytes as a Daml byte type. A string must already be lowercase hex without 0x;
- * the Daml types accept exactly one form per value.
+ * Encodes bytes as a Daml hex type. A string must already be lowercase hex without 0x;
+ * the Daml types accept exactly one form per value. A nibble type takes a string, since its
+ * value can have an odd number of hex digits.
  */
 export function encodeBytes<T extends string>(
   type: T,
   value: Uint8Array | string,
 ): DamlBytesJson<T> {
   const hex = typeof value === "string" ? value : encoding.hex.encode(value);
-  if (!LOWERCASE_HEX_BYTES.test(hex))
-    throw new Error(`${type}: not whole bytes of lowercase hex without 0x`);
-  checkByteWidth(type, hex.length / 2);
+  checkHexOfType(type, hex);
   checkGuardianPublicKey(type, hex);
   return { tag: type, value: hex };
 }
 
-/** The lowercase hex of a Daml byte value; the tag must be the expected type */
+/** The lowercase hex of a Daml hex value; the tag must be the expected type */
 export function decodeBytesHex(json: unknown, type: string): string {
   if (typeof json !== "object" || json === null || Array.isArray(json))
     throw new Error(`${type}: expected {tag, value}, got ${describe(json)}`);
   const { tag, value } = json as { tag?: unknown; value?: unknown };
   if (tag !== type) throw new Error(`${type}: unexpected tag ${describe(tag)}`);
-  if (typeof value !== "string" || !LOWERCASE_HEX_BYTES.test(value))
-    throw new Error(`${type}: value is not whole bytes of lowercase hex`);
-  checkByteWidth(type, value.length / 2);
+  if (typeof value !== "string") throw new Error(`${type}: value is not a string`);
+  checkHexOfType(type, value);
   checkGuardianPublicKey(type, value);
   return value;
 }
 
-/** The bytes of a Daml byte value; the tag must be the expected type */
+/** The bytes of a Daml byte value; the tag must be the expected type. Not for a nibble type. */
 export function decodeBytes(json: unknown, type: string): Uint8Array {
-  return encoding.hex.decode(decodeBytesHex(json, type));
+  const hex = decodeBytesHex(json, type);
+  if (hex.length % 2 !== 0)
+    throw new Error(`${type}: ${hex.length} hex digits are not whole bytes; read the hex text`);
+  return encoding.hex.decode(hex);
 }
 
 /** Daml Int (64-bit) as a JSON string */

@@ -17,9 +17,11 @@ import type {
   AnyCantonAddress,
   CantonChains,
   CantonCommand,
+  CantonInstrumentId,
   CantonCommandEnvelope,
   CantonLedgerClient,
   CantonPlatformType,
+  CantonTokenRegistry,
   CorePackageIds,
   DisclosedContract,
   DisclosedContractRef,
@@ -46,6 +48,7 @@ import {
   pinnedCorePackageIds,
   readCreatedEventBlob,
   retiringCorePackage,
+  sameInstrument,
   templateModuleAndEntity,
   uniqueCommandId,
 } from "@wormhole-foundation/sdk-canton";
@@ -69,6 +72,15 @@ import {
   registerEmitterArgument,
   retireEmitterArgument,
 } from "./coreContracts.js";
+import type { CoreFeeTerms, FeeAllocationPlan, FeeAllocationQuery } from "./fees.js";
+import {
+  allocateFeeEnvelope,
+  checkContractsAreOnSynchronizer,
+  findFeeAllocation,
+  planFeeAllocation,
+  usableFeeAllocations,
+  withdrawFeeAllocationEnvelope,
+} from "./fees.js";
 import type { PublishedMessage } from "./messages.js";
 import { extractPublishedMessages } from "./messages.js";
 
@@ -94,6 +106,13 @@ export interface CantonWormholeCoreOptions {
   /** How the guardianGovernance signature of a disclosed contract is checked; default: blob envelope */
   anchorStrategy?: AnchorStrategy;
   /**
+   * The fee instrument that the caller expects (for Canton Coin: the DSO party and "Amulet").
+   * With it, the fee methods refuse a CoreState that names another instrument. Set it for a
+   * network with a fee above zero: allocateFee runs the code of a contract that the instrument
+   * admin signs, and the ledger does not check the CoreState in that transaction.
+   */
+  feeInstrument?: CantonInstrumentId;
+  /**
    * Parties whose view parseTransaction and parseMessages read when the call names none.
    * Default: the readers of the connection (CantonPlatformOptions.readAs). Without either, the
    * transaction is read for any party, which needs a token with CanReadAsAnyParty.
@@ -110,6 +129,34 @@ export interface CantonCommandOptions {
 export interface CantonPublishOptions extends CantonCommandOptions {
   /** The emitter to publish from; required when the sender has several */
   emitterId?: bigint | number;
+  /**
+   * The allocation that pays the message fee (see feeAllocation). It is needed when the fee is
+   * above zero and `feeRegistry` is not set. At fee zero it is refused, as the core refuses it.
+   */
+  feeAllocation?: CantonFeeAllocation;
+  /**
+   * The registry of the fee instrument. With it, publishMessage creates the sender's allocation
+   * of the message fee when the sender has none, and each build of the publish finds the
+   * allocation and reads its context from the registry, so a rebuild after a stale contract has
+   * a current context. It is not used at fee zero.
+   */
+  feeRegistry?: CantonTokenRegistry;
+}
+
+/** Options of allocateFee */
+export interface CantonAllocateFeeOptions extends CantonCommandOptions {
+  /** The fee in 10^-10 units of the fee instrument; default: the current message fee */
+  fee?: bigint;
+  /** Id of the settlement reference; default: a new id with FEE_ALLOCATION_REFERENCE_PREFIX */
+  reference?: string;
+  /** Milliseconds until the allocation expires (default FEE_ALLOCATION_VALID_MS) */
+  validForMs?: number;
+}
+
+/** Which allocation feeAllocation selects */
+export interface CantonFeeAllocationQuery extends FeeAllocationQuery {
+  /** The fee in 10^-10 units of the fee instrument; default: the current message fee */
+  fee?: bigint;
 }
 
 /** An Emitter of an owner under the configured guardianGovernance */
@@ -127,7 +174,7 @@ function senderParty(sender: AccountAddress<CantonChains> | string): string {
 
 function messageFeeError(fee: bigint): Error {
   return new Error(
-    `The message fee is ${fee} (10^-10 units of the fee instrument); this client supports only a zero fee`,
+    `The message fee is ${fee} (10^-10 units of the fee instrument); pass options.feeRegistry, or options.feeAllocation with an allocation of the fee (see allocateFee and feeAllocation)`,
   );
 }
 
@@ -335,6 +382,42 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
     return { contract, state };
   }
 
+  /**
+   * The fee terms of a disclosed CoreState (message fee, fee instrument, fee recipient), read
+   * from its created event blob and never from a served payload: a wrong fee term makes the
+   * payer allocate a wrong amount or to a wrong party. Throws when a served payload states other
+   * terms, and when the fee instrument is not the one that the options expect.
+   *
+   * The ledger checks the blob only in a command that uses the CoreState. A publish does; the
+   * commands of allocateFee and withdrawFeeAllocation do not, so for them these terms have the
+   * trust of the disclosure source. Only the payer can execute or withdraw its allocation, and
+   * the publish that executes it checks the CoreState, so a wrong term can lock the payer's
+   * funds until the allocation expires, and cannot move them. `options.feeInstrument` pins the
+   * instrument, and with it the admin whose factory code allocateFee runs.
+   */
+  private feeTerms(contract: DisclosedContract, served: CoreStateView): CoreStateView {
+    const anchored = decodeCoreState(
+      createArgumentToJson(
+        readCreatedEventBlob(contract.createdEventBlob).createArgument,
+        CORE_STATE_LAYOUT,
+      ),
+    );
+    if (
+      served.messageFee !== anchored.messageFee ||
+      served.feeRecipient !== anchored.feeRecipient ||
+      !sameInstrument(served.feeInstrument, anchored.feeInstrument)
+    )
+      throw new Error(
+        "The served CoreState payload states other fee terms than the created event blob",
+      );
+    const expected = this.options.feeInstrument;
+    if (expected && !sameInstrument(expected, anchored.feeInstrument))
+      throw new Error(
+        `The CoreState names the fee instrument ${anchored.feeInstrument.id} (admin ${anchored.feeInstrument.admin}), not the expected ${expected.id} (admin ${expected.admin})`,
+      );
+    return anchored;
+  }
+
   /** The current EmitterRegistry and its decoded fields */
   async emitterRegistry(): Promise<{ contract: DisclosedContract; registry: EmitterRegistryView }> {
     const contract = await this.disclosedCoreContract("EmitterRegistry");
@@ -458,11 +541,12 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
         `The CoreState is on synchronizer ${coreStateContract.synchronizerId}, the EmitterRegistry on ${synchronizerId}`,
       );
     const feeContracts = feeAllocation.disclosedContracts ?? [];
-    for (const feeContract of feeContracts)
-      if (feeContract.synchronizerId !== synchronizerId)
-        throw new Error(
-          `Fee contract ${feeContract.contractId} is on synchronizer ${feeContract.synchronizerId}, the EmitterRegistry on ${synchronizerId}`,
-        );
+    checkContractsAreOnSynchronizer(
+      feeContracts,
+      synchronizerId,
+      "Fee contract",
+      "EmitterRegistry",
+    );
     const command: CantonCommand = {
       ExerciseCommand: {
         templateId: CORE_TEMPLATE_REFERENCES.EmitterRegistry,
@@ -488,7 +572,9 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
    * Registers a new Emitter for the sender (Canton only). The registry allocates its id; read it
    * afterwards with getEmitters. The sender pays the registration fee (at least 1 unit) with
    * `feeAllocation`; read the fee with emitterRegistry. A failed submission leaves the allocation
-   * unspent; a rebuild reuses it. The sender must not be guardianGovernance.
+   * unspent; a rebuild reuses it. The sender must not be guardianGovernance: the sender is also the
+   * fee payer, and the core refuses guardianGovernance as a fee payer. (An Emitter of
+   * guardianGovernance is registered with another payer, as the NTT governance does.)
    *
    * The SDK cannot check the synchronizer of the Allocation contract: it is not disclosed. It must
    * be on the synchronizer of the EmitterRegistry, else the submission fails.
@@ -501,7 +587,7 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
     const requester = senderParty(sender);
     if (requester === this.guardianGovernance)
       throw new Error(
-        `The requester ${requester} is guardianGovernance; guardianGovernance cannot register an Emitter`,
+        `The requester ${requester} is guardianGovernance; this client pays the registration fee as the requester, and the core refuses guardianGovernance as a fee payer`,
       );
     checkFeeAllocationIsWellFormed(feeAllocation);
     const build = () => this.registerEmitterEnvelope(requester, feeAllocation, options);
@@ -533,7 +619,9 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
 
   /**
    * Archives the owner's Emitter with `emitterId` for good. Its address is never issued again and
-   * it publishes no further message. The owner must not be guardianGovernance.
+   * it publishes no further message. The contract lets each owner retire its Emitter; this client
+   * refuses guardianGovernance as the owner, since its Emitters serve other contracts (the
+   * transceiver Emitter of an NTT manager).
    */
   async *retireEmitter(
     owner: AccountAddress<C> | string,
@@ -543,10 +631,194 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
     const ownerParty = senderParty(owner);
     if (ownerParty === this.guardianGovernance)
       throw new Error(
-        `The owner ${ownerParty} is guardianGovernance; guardianGovernance cannot retire an Emitter`,
+        `The owner ${ownerParty} is guardianGovernance; this client does not retire an Emitter of guardianGovernance`,
       );
     const build = () => this.retireEmitterEnvelope(ownerParty, emitterId, options);
     yield this.unsignedTransaction(await build(), "CantonWormholeCore.retireEmitter", build);
+  }
+
+  /**
+   * The terms of a fee of the current CoreState, from its created event blob (feeTerms). The
+   * default fee is the message fee.
+   */
+  private async coreFeeTerms(fee?: bigint): Promise<CoreFeeTerms> {
+    const { contract, state } = await this.coreState();
+    return this.coreFeeTermsOf(contract, this.feeTerms(contract, state), fee);
+  }
+
+  private coreFeeTermsOf(
+    contract: DisclosedContract,
+    anchored: CoreStateView,
+    fee?: bigint,
+  ): CoreFeeTerms {
+    return {
+      fee: fee ?? anchored.messageFee,
+      feeInstrument: anchored.feeInstrument,
+      feeRecipient: anchored.feeRecipient,
+      guardianGovernance: this.guardianGovernance,
+      synchronizerId: contract.synchronizerId,
+    };
+  }
+
+  private allocateFeeTransaction(
+    payer: string,
+    registry: CantonTokenRegistry,
+    fee: bigint | undefined,
+    plan: FeeAllocationPlan,
+    commandId: string,
+    first: CantonCommandEnvelope,
+  ): CantonUnsignedTransaction<N, C> {
+    // A rebuild selects holdings and a context again; the command id and the plan stay.
+    const rebuild = async () =>
+      allocateFeeEnvelope(
+        this.connection,
+        registry,
+        payer,
+        await this.coreFeeTerms(fee),
+        plan,
+        commandId,
+      );
+    return this.unsignedTransaction(first, "CantonWormholeCore.allocateFee", rebuild);
+  }
+
+  /**
+   * Creates an allocation of the sender that pays a fee of the core: AllocationFactory_Allocate
+   * on the factory of the fee instrument's registry. The allocation locks the fee from the
+   * sender's holdings until a core choice executes it, the sender withdraws it
+   * (withdrawFeeAllocation), or it expires. The default fee is the current message fee; pass the
+   * registration fee for registerEmitter. Use feeAllocation to get the allocation for a command.
+   *
+   * The registry is trusted for liveness only: the factory it names must be signed by the admin
+   * of the fee instrument that the CoreState names (see feeTerms for the trust in that name). A
+   * second call creates a second allocation, so check feeAllocation first when the result of a
+   * submission is unknown.
+   */
+  async *allocateFee(
+    sender: AccountAddress<C> | string,
+    registry: CantonTokenRegistry,
+    options: CantonAllocateFeeOptions = {},
+  ): AsyncGenerator<CantonUnsignedTransaction<N, C>> {
+    const payer = senderParty(sender);
+    const plan = planFeeAllocation(options);
+    const commandId = options.commandId ?? uniqueCommandId();
+    const first = await allocateFeeEnvelope(
+      this.connection,
+      registry,
+      payer,
+      await this.coreFeeTerms(options.fee),
+      plan,
+      commandId,
+    );
+    yield this.allocateFeeTransaction(payer, registry, options.fee, plan, commandId, first);
+  }
+
+  /**
+   * The sender's allocation for a fee of the core, with the registry's context for its
+   * execution: the value of `feeAllocation` of publishMessage and registerEmitter. It selects an
+   * active allocation of the sender that the core accepts: it pays exactly the fee, in the fee
+   * instrument, to the fee recipient, the sender executes it, the instrument admin signs it, and
+   * it has not expired. Among several, the one that expires first. The default fee is the current
+   * message fee. Throws when the sender has none (see allocateFee).
+   */
+  async feeAllocation(
+    sender: AccountAddress<C> | string,
+    registry: CantonTokenRegistry,
+    query: CantonFeeAllocationQuery = {},
+  ): Promise<CantonFeeAllocation> {
+    return findFeeAllocation(
+      this.connection,
+      registry,
+      senderParty(sender),
+      await this.coreFeeTerms(query.fee),
+      query,
+    );
+  }
+
+  /**
+   * Withdraws a fee allocation of the sender that no core choice executed: Allocation_Withdraw,
+   * which returns the locked fee to the sender's holdings.
+   */
+  async *withdrawFeeAllocation(
+    sender: AccountAddress<C> | string,
+    registry: CantonTokenRegistry,
+    allocationContractId: string,
+    options: CantonCommandOptions = {},
+  ): AsyncGenerator<CantonUnsignedTransaction<N, C>> {
+    const payer = senderParty(sender);
+    const build = async () => {
+      const { contract, state } = await this.coreState();
+      return withdrawFeeAllocationEnvelope(
+        this.connection,
+        registry,
+        payer,
+        this.feeTerms(contract, state).feeInstrument,
+        allocationContractId,
+        options.commandId,
+      );
+    };
+    yield this.unsignedTransaction(
+      await build(),
+      "CantonWormholeCore.withdrawFeeAllocation",
+      build,
+    );
+  }
+
+  /**
+   * The transaction that allocates the message fee for a publish through `registry`, when the
+   * fee is above zero and the sender has no allocation of it yet; else undefined.
+   */
+  private async missingMessageFeeAllocation(
+    owner: string,
+    registry: CantonTokenRegistry,
+  ): Promise<CantonUnsignedTransaction<N, C> | undefined> {
+    const terms = await this.coreFeeTerms();
+    if (terms.fee === 0n) return undefined;
+    if ((await usableFeeAllocations(this.connection, owner, terms)).length > 0) return undefined;
+    const plan = planFeeAllocation();
+    const commandId = uniqueCommandId();
+    const first = await allocateFeeEnvelope(
+      this.connection,
+      registry,
+      owner,
+      terms,
+      plan,
+      commandId,
+    );
+    return this.allocateFeeTransaction(owner, registry, undefined, plan, commandId, first);
+  }
+
+  /** The allocation that pays the message fee of a publish; undefined at fee zero */
+  private async messageFeeAllocation(
+    owner: string,
+    coreStateContract: DisclosedContract,
+    state: CoreStateView,
+    options: CantonPublishOptions,
+  ): Promise<CantonFeeAllocation | undefined> {
+    if (options.feeAllocation && options.feeRegistry)
+      throw new Error("Pass options.feeAllocation or options.feeRegistry, not both");
+    if (state.messageFee === 0n) {
+      if (options.feeAllocation)
+        throw new Error(
+          "The message fee is zero; the core refuses a fee allocation when no fee is due",
+        );
+      return undefined;
+    }
+    if (owner === this.guardianGovernance)
+      throw new Error(
+        `The payer ${owner} is guardianGovernance; the core refuses guardianGovernance as a fee payer`,
+      );
+    if (options.feeAllocation) {
+      checkFeeAllocationIsWellFormed(options.feeAllocation);
+      return options.feeAllocation;
+    }
+    if (options.feeRegistry)
+      return findFeeAllocation(
+        this.connection,
+        options.feeRegistry,
+        owner,
+        this.coreFeeTermsOf(coreStateContract, state),
+      );
+    throw messageFeeError(state.messageFee);
   }
 
   private async publishEnvelope(
@@ -560,7 +832,19 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
       this.coreState(),
       this.getEmitters(owner),
     ]);
-    if (state.messageFee !== 0n) throw messageFeeError(state.messageFee);
+    const feeAllocation = await this.messageFeeAllocation(
+      owner,
+      contract,
+      this.feeTerms(contract, state),
+      options,
+    );
+    const feeContracts = feeAllocation?.disclosedContracts ?? [];
+    checkContractsAreOnSynchronizer(
+      feeContracts,
+      contract.synchronizerId,
+      "Fee contract",
+      "CoreState",
+    );
     const emitter = selectEmitter(emitters, owner, options.emitterId);
     if (emitter.synchronizerId !== contract.synchronizerId)
       throw new Error(
@@ -577,16 +861,24 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
           nonce,
           consistencyLevel,
           payload,
+          ...(feeAllocation ? { feeAllocation } : {}),
         }),
       },
     };
-    return this.envelope(command, owner, [contract], options);
+    return this.envelope(command, owner, [contract, ...feeContracts], options);
   }
 
   /**
    * Publishes a message from the sender's Emitter, with the CoreState disclosed. The sender pays
-   * (fee zero only). With several Emitters, pass `options.emitterId`. No emitter is registered
-   * on the way.
+   * the message fee. When the fee is above zero, the publish executes an allocation of the fee:
+   *
+   * - With `options.feeRegistry`, this method uses the sender's allocation of the fee. When the
+   *   sender has none, it first yields the transaction that creates one (as allocateFee does).
+   *   Submit each transaction before you ask for the next one: the publish is built from the
+   *   allocation that the first transaction created.
+   * - With `options.feeAllocation`, the publish uses that allocation.
+   *
+   * With several Emitters, pass `options.emitterId`. No emitter is registered on the way.
    */
   async *publishMessage(
     sender: AccountAddress<C>,
@@ -597,6 +889,10 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
   ): AsyncGenerator<CantonUnsignedTransaction<N, C>> {
     const owner = senderParty(sender);
     const payload = typeof message === "string" ? encoding.bytes.encode(message) : message;
+    if (options.feeRegistry && !options.feeAllocation) {
+      const allocate = await this.missingMessageFeeAllocation(owner, options.feeRegistry);
+      if (allocate) yield allocate;
+    }
     const build = () => this.publishEnvelope(owner, payload, nonce, consistencyLevel, options);
     yield this.unsignedTransaction(await build(), "CantonWormholeCore.publishMessage", build);
   }

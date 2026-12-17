@@ -7,6 +7,7 @@ import { GuardianDisclosureSource, StaticDisclosureSource } from "../../src/disc
 import { CantonLedgerClient } from "../../src/ledger.js";
 import { CantonPlatform, cantonPlatformWithOptions } from "../../src/platform.js";
 import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
+import { mockWallet } from "../mocks/wallet.js";
 import { readMainPackageIdOfDar } from "../fixtures/damlArchive.js";
 
 // The built wormhole-core DAR, whose main package id CORE_PACKAGE_ID must equal. The DAR is not in
@@ -54,6 +55,34 @@ describe("CantonPlatform", () => {
     expect(rpc).toBeInstanceOf(CantonLedgerClient);
     expect(await CantonPlatform.getLatestBlock(rpc)).toBe(12);
     expect(requests[0]!.headers["Authorization"]).toBe("Bearer abc");
+  });
+
+  it("reads through the wallet provider instead of the rpc", async () => {
+    const { provider, requests } = mockWallet({ ledgerApi: [{ result: { offset: 7 } }] });
+    const { fetchFunction, requests: httpRequests } = mockFetch({});
+    const platform = new CantonPlatform("Mainnet", undefined, {
+      walletProvider: provider,
+      fetch: fetchFunction,
+      readAs: [OWNER],
+    });
+    const rpc = platform.getRpc("Canton");
+    expect(rpc.readAs).toEqual([OWNER]);
+    expect(await CantonPlatform.getLatestBlock(rpc)).toBe(7);
+    expect(requests).toEqual([
+      { method: "ledgerApi", params: { requestMethod: "get", resource: "/v2/state/ledger-end" } },
+    ]);
+    expect(httpRequests).toHaveLength(0);
+    expect(() => rpc.baseUrl).toThrow(/wallet-backed/);
+  });
+
+  it("refuses a wallet provider without readAs: protocol clients would read as any party", () => {
+    const { provider } = mockWallet({});
+    expect(() => new CantonPlatform("Mainnet", undefined, { walletProvider: provider })).toThrow(
+      /walletProvider needs readAs/,
+    );
+    const Bound = cantonPlatformWithOptions({ walletProvider: provider });
+    expect(() => new Bound("Mainnet")).toThrow(/walletProvider needs readAs/);
+    expect(() => new Bound("Mainnet", undefined, { readAs: [OWNER] })).not.toThrow();
   });
 
   it("prefers the configured token provider", async () => {
