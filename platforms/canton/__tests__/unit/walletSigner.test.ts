@@ -14,6 +14,7 @@ import { CantonWalletRequestError } from "../../src/wallet.js";
 import {
   CantonWalletSigner,
   CantonWalletVerificationError,
+  committedUpdateIdsOf,
   connectCantonWallet,
 } from "../../src/walletSigner.js";
 import {
@@ -164,6 +165,32 @@ describe("CantonWalletSigner", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("keeps the update ids committed before a failure on the error", async () => {
+    const allocation = envelopeFor(1);
+    const first = executed(allocation, "update-allocation");
+    const { signer } = walletSigner({
+      prepareExecuteAndWait: [
+        first.prepareExecuteAndWait,
+        { rejection: { code: 4001, message: "User rejected" } },
+      ],
+      ledgerApi: [first.ledgerApi],
+    });
+    const error = await signer
+      .signAndSend([unsigned(allocation), unsigned(envelopeFor(2))])
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(CantonWalletRequestError);
+    expect(committedUpdateIdsOf(error)).toEqual(["update-allocation"]);
+
+    const { signer: failingFirst } = walletSigner({
+      prepareExecuteAndWait: [{ rejection: { code: 4001, message: "User rejected" } }],
+    });
+    const none = await failingFirst
+      .signAndSend([unsigned(envelopeFor(1))])
+      .catch((err: unknown) => err);
+    expect(committedUpdateIdsOf(none)).toEqual([]);
+    expect(committedUpdateIdsOf("not an object")).toEqual([]);
+  });
+
   it("makes no wallet call for no transactions", async () => {
     const { signer, requests } = walletSigner({});
     expect(await signer.signAndSend([])).toEqual([]);
@@ -227,6 +254,45 @@ describe("CantonWalletSigner", () => {
       CantonWalletRequestError,
     ],
     ["an unsupported method", { code: 4200, message: "x" }, CantonWalletRequestError],
+    [
+      "a refusal at execute, as dapp-sdk reports it",
+      {
+        code: -32003,
+        message: "Transaction with commandId c failed to execute: DAML_AUTHORIZATION_ERROR: x",
+      },
+      CantonWalletRequestError,
+    ],
+    [
+      "an inactive contract at execute, as dapp-sdk reports it, no rebuild",
+      {
+        code: -32003,
+        message:
+          "Transaction with commandId c failed to execute: LOCAL_VERDICT_INACTIVE_CONTRACTS: x",
+      },
+      CantonWalletRequestError,
+    ],
+    [
+      "a ledger timeout the wallet calls rejected",
+      {
+        code: -32003,
+        message: "Transaction with commandId c failed to execute: REQUEST_TIME_OUT: x",
+      },
+      CantonSubmitResultUnknownError,
+    ],
+    [
+      "a duplicate the wallet calls rejected, without the ledger body",
+      {
+        code: -32003,
+        message: "Transaction with commandId c failed to execute: DUPLICATE_COMMAND: exists",
+      },
+      CantonSubmitResultUnknownError,
+    ],
+    [
+      "a failure with no error",
+      { code: -32003, message: "Transaction with commandId c failed to execute." },
+      CantonSubmitResultUnknownError,
+    ],
+    ["a disconnected wallet", { code: 4900, message: "x" }, CantonSubmitResultUnknownError],
     [
       "a gateway that stopped waiting",
       { code: -32002, message: "x" },
