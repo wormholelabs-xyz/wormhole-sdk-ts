@@ -58,7 +58,7 @@ export interface CantonPlatformOptions {
    */
   readAs?: readonly string[];
   /**
-   * Pinned wormhole-core package ids, for a network that has no entry in corePackageIds. The core
+   * Pinned wormhole-core-bridge package ids, for a network that has no entry in corePackageIds. The core
    * protocol client built from this platform (chain.getWormholeCore(), chain.parseTransaction)
    * uses them.
    */

@@ -11,7 +11,7 @@ import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
 const GG = `guardianGovernance::1220${"aa".repeat(32)}`;
 const ROGUE = `rogue::1220${"cc".repeat(32)}`;
 const READER = `reader::1220${"dd".repeat(32)}`;
-const PACKAGE_ID = "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225";
+const PACKAGE_ID = "eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07";
 const cid = (n: number) => `00${n.toString(16).padStart(64, "0")}`;
 
 function coreEvent(
@@ -66,9 +66,12 @@ describe("AcsDisclosureSource", () => {
     ]);
     const filters = (requests[1]!.body as any).eventFormat.filtersByParty[READER].cumulative;
     expect(filters.map((filter: any) => filter.identifierFilter.TemplateFilter.value)).toEqual([
-      { templateId: "#wormhole-core:Wormhole.Core.State:CoreState", includeCreatedEventBlob: true },
       {
-        templateId: "#wormhole-core:Wormhole.Core.State:EmitterRegistry",
+        templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState",
+        includeCreatedEventBlob: true,
+      },
+      {
+        templateId: "#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry",
         includeCreatedEventBlob: true,
       },
     ]);

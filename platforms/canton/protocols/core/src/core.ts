@@ -99,7 +99,7 @@ export interface CantonWormholeCoreOptions {
    */
   disclosureSource?: DisclosureSource;
   /**
-   * Pinned wormhole-core package ids. Default: the ids of the connection
+   * Pinned wormhole-core-bridge package ids. Default: the ids of the connection
    * (CantonPlatformOptions.corePackageIds), else the network's entry of corePackageIds.
    */
   corePackageIds?: CorePackageIds;
@@ -232,7 +232,7 @@ export function selectEmitter(
 }
 
 /**
- * The Canton core bridge client (wormhole-core). The configured guardianGovernance party
+ * The Canton core bridge client (wormhole-core-bridge). The configured guardianGovernance party
  * (`contracts.coreBridge`) is its root of trust: every disclosed core contract must carry a pinned
  * package id and be signed by that party, and a published message counts only when its
  * registrar is that party, as the guardian watcher requires.
@@ -242,7 +242,7 @@ export class CantonWormholeCore<N extends Network, C extends CantonChains>
 {
   /** The configured guardianGovernance party */
   readonly guardianGovernance: string;
-  /** Pinned wormhole-core package ids, current first */
+  /** Pinned wormhole-core-bridge package ids, current first */
   readonly packageIds: readonly string[];
   /** The retiring package id and the deadline of its publishes, when a deadline is configured */
   readonly retiringPackage: RetiringCorePackage | undefined;
