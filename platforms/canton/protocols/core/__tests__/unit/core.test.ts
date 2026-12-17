@@ -135,8 +135,12 @@ describe("construction", () => {
       /Invalid Canton party id/,
     );
     expect(
-      () => new CantonWormholeCore("Mainnet", "Canton", ledger, { coreBridge: SANDBOX_GG }),
-    ).toThrow(/No wormhole-core package id is known for Canton Mainnet/);
+      new CantonWormholeCore("Mainnet", "Canton", ledger, { coreBridge: SANDBOX_GG }).packageIds,
+    ).toEqual([CORE_PACKAGE_ID]);
+    expect(
+      () =>
+        new CantonWormholeCore("Localnet" as Network, "Canton", ledger, { coreBridge: SANDBOX_GG }),
+    ).toThrow(/No wormhole-core package id is known for Canton Localnet/);
     const core = new CantonWormholeCore("Devnet", "Canton", ledger, { coreBridge: SANDBOX_GG });
     expect(core.packageIds).toEqual([CORE_PACKAGE_ID]);
   });
@@ -234,9 +238,12 @@ describe("pinned package ids of the connection", () => {
   it("uses the ids of the connection where the network has none, as fromRpc needs", async () => {
     const contracts = { coreBridge: SANDBOX_GG };
     const bare = new CantonLedgerClient({ baseUrl: "https://participant.test" });
-    expect(() => new CantonWormholeCore("Mainnet", "Canton", bare, contracts)).toThrow(
-      /No wormhole-core package id is known for Canton Mainnet/,
+    expect(() => new CantonWormholeCore("Localnet" as Network, "Canton", bare, contracts)).toThrow(
+      /No wormhole-core package id is known for Canton Localnet/,
     );
+    expect(new CantonWormholeCore("Mainnet", "Canton", bare, contracts).packageIds).toEqual([
+      CORE_PACKAGE_ID,
+    ]);
     const deadline = "2026-12-08T00:00:00Z";
     const connection = new CantonLedgerClient({
       baseUrl: "https://participant.test",

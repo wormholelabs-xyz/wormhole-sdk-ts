@@ -1,4 +1,5 @@
 import type { Network } from "@wormhole-foundation/sdk-connect";
+import { nativeChainIds } from "@wormhole-foundation/sdk-connect";
 
 /** Package name of the Wormhole core bridge Daml package */
 export const CORE_PACKAGE_NAME = "wormhole-core";
@@ -22,13 +23,32 @@ export interface CorePackageIds {
   retiringAcceptedBefore?: string | Date;
 }
 
-/**
- * Pinned wormhole-core packages per network. Testnet and Mainnet are added once the core is
- * deployed there; until then the caller passes them in its config.
- */
+/** Pinned wormhole-core packages per network; the same DAR on every network */
 export const corePackageIds: { readonly [N in Network]?: CorePackageIds } = {
+  Mainnet: { current: CORE_PACKAGE_ID },
+  Testnet: { current: CORE_PACKAGE_ID },
   Devnet: { current: CORE_PACKAGE_ID },
 };
+
+/**
+ * The Canton Coin instrument ("<DSO party>/Amulet") of each network, from the network's Scan
+ * `/v0/dso` answer. Each LocalNet has its own DSO party, so Devnet takes it from the ledger
+ * client option cantonCoinInstrument.
+ */
+export const cantonCoinInstruments: { readonly [N in Network]?: string } = {
+  Mainnet: "DSO::1220b1431ef217342db44d516bb9befde802be7d8899637d290895fa58880f19accc/Amulet",
+  Testnet: "DSO::1220f22a8b8f2d813c25b9a684dc4dd52b532a0174d8e73a13cdf2baabfff7518337/Amulet",
+};
+
+/** The logical id of the global synchronizer of a network. Throws for a network with none. */
+export function cantonGlobalSynchronizerId(network: Network): string {
+  const synchronizerId = nativeChainIds.networkChainToNativeChainId.get(network, "Canton") as
+    | string
+    | undefined;
+  if (synchronizerId === undefined)
+    throw new Error(`Canton ${network} has no global synchronizer id`);
+  return synchronizerId;
+}
 
 /** The pinned package ids of a network, current first. Throws if the network has none. */
 export function pinnedCorePackageIds(network: Network, override?: CorePackageIds): string[] {
