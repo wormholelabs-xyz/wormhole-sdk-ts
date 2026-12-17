@@ -151,6 +151,33 @@ describe("wallet ledger transport", () => {
     expect((cause as Error).cause).toBeInstanceOf(CantonWalletRequestError);
   });
 
+  it("gives a forwarded ledger error the HTTP status and body of the JSON Ledger API", async () => {
+    const data = { code: "NOT_FOUND", cause: "no such update", grpcCodeValue: 5, context: {} };
+    const { ledger } = walletLedger([{ rejection: { code: -32603, message: "x", data } }]);
+    const error = await ledger.transactionById("update-1", [PARTY]).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(CantonWalletLedgerError);
+    expect((error as CantonWalletLedgerError).status).toBe(404);
+    expect(JSON.parse((error as CantonWalletLedgerError).body)).toEqual(data);
+  });
+
+  it("reads an answer that an older wallet wraps as text in response", async () => {
+    const { ledger } = walletLedger([{ result: { response: JSON.stringify({ offset: 42 }) } }]);
+    expect(await ledger.ledgerEnd()).toBe(42);
+  });
+
+  it("refuses a wrapped answer longer than the size cap, or not JSON", async () => {
+    const { provider } = mockWallet({
+      ledgerApi: [{ result: { response: `{"offset":1,"pad":"${"x".repeat(200)}"}` } }],
+    });
+    const capped = new CantonLedgerClient({
+      walletProvider: provider,
+      bounds: { timeoutMs: 1000, maxBytes: 100 },
+    });
+    await expect(capped.ledgerEnd()).rejects.toThrow(/100/);
+    const { ledger } = walletLedger([{ result: { response: "<html>" } }]);
+    await expect(ledger.ledgerEnd()).rejects.toThrow(/not JSON/);
+  });
+
   it("has no JSON Ledger API URL", () => {
     const { ledger } = walletLedger([]);
     expect(() => ledger.baseUrl).toThrow(/wallet-backed/);

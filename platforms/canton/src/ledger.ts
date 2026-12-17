@@ -4,7 +4,7 @@ import type { DisclosureSource } from "./disclosure.js";
 import { parseCantonPartyId } from "./types.js";
 import { isDefiniteRefusalLedgerCode, isInactiveContractLedgerCode } from "./ledgerErrorCodes.js";
 import type { CantonWalletProvider } from "./wallet.js";
-import { CantonWalletRequestError, requestFromWallet } from "./wallet.js";
+import { CantonWalletRequestError, requestFromWallet, walletLedgerErrorBody } from "./wallet.js";
 import type { CorePackageIds } from "./constants.js";
 import {
   DAML_DECIMAL_SCALE,
@@ -636,17 +636,80 @@ export const WALLET_LEDGER_READ_ROUTES: ReadonlySet<string> = new Set([
   "POST /v2/updates/update-by-id",
 ]);
 
+// The HTTP status of each gRPC status code, as the JSON Ledger API maps them (grpc-gateway).
+const HTTP_STATUS_OF_GRPC_CODE: Readonly<Record<number, number>> = {
+  1: 499,
+  2: 500,
+  3: 400,
+  4: 504,
+  5: 404,
+  6: 409,
+  7: 403,
+  8: 429,
+  9: 400,
+  10: 409,
+  11: 400,
+  12: 501,
+  13: 500,
+  14: 503,
+  15: 500,
+  16: 401,
+};
+
 /**
- * A ledger error that the wallet forwarded. `status` is 0 and `code` is the ledger code of the
- * wallet error's data. The cause is the CantonWalletRequestError.
+ * A ledger error that the wallet forwarded; the cause is the CantonWalletRequestError. When the
+ * wallet error's data is the ledger's JsCantonError, `body` is that JSON, as the JSON Ledger API
+ * would have sent it, and `status` is the HTTP status of its gRPC code. Callers that match the
+ * ledger's answer (isDefiniteLedgerRejection, isDuplicateCommandError, the NTT route's check of a
+ * consumed VAA) then see the same error as over HTTP. Otherwise `body` is the wallet message,
+ * `status` is 0, and `code` is `ledgerCode`, the code read from the message, if any.
  */
 export class CantonWalletLedgerError extends CantonLedgerError {
-  constructor(method: string, path: string, walletError: CantonWalletRequestError) {
-    super(method, path, 0, walletError.walletMessage, walletError.data, { cause: walletError });
+  constructor(
+    method: string,
+    path: string,
+    walletError: CantonWalletRequestError,
+    ledgerCode?: string,
+  ) {
+    const ledgerBody = walletLedgerErrorBody(walletError.data);
+    const status = ledgerBody ? HTTP_STATUS_OF_GRPC_CODE[Number(ledgerBody.grpcCodeValue)] ?? 0 : 0;
+    super(
+      method,
+      path,
+      status,
+      ledgerBody ? JSON.stringify(ledgerBody) : walletError.walletMessage,
+      ledgerBody ?? (ledgerCode === undefined ? undefined : { code: ledgerCode }),
+      { cause: walletError },
+    );
     this.name = "CantonWalletLedgerError";
     this.message = `${method} ${path} through the wallet failed: ${errorBodyExcerpt(
       walletError.walletMessage,
     )}`;
+  }
+}
+
+/**
+ * The JSON of a ledgerApi answer. Older wallets return the response body as text in `response`;
+ * newer ones return the JSON itself.
+ */
+function ledgerApiResponseJson(response: unknown, maxBytes: number, what: string): unknown {
+  if (
+    typeof response !== "object" ||
+    response === null ||
+    Array.isArray(response) ||
+    Object.keys(response).length !== 1 ||
+    typeof (response as { response?: unknown }).response !== "string"
+  ) {
+    checkSerializedResponseLength(response, maxBytes, what);
+    return response;
+  }
+  const text = (response as { response: string }).response;
+  if (text.length > maxBytes)
+    throw new Error(`${what}: the wallet answer is longer than ${maxBytes} characters`);
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${what}: the wallet answer is not JSON`, { cause: err });
   }
 }
 
@@ -696,8 +759,7 @@ export class WalletLedgerTransport implements CantonLedgerTransport {
         throw new CantonWalletLedgerError(method, resource, err);
       throw err;
     }
-    checkSerializedResponseLength(response, bounds.maxBytes, `${method} ${resource}`);
-    return response;
+    return ledgerApiResponseJson(response, bounds.maxBytes, `${method} ${resource}`);
   }
 }
 

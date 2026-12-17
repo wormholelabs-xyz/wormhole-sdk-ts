@@ -3,6 +3,7 @@ import {
   classifyWalletSubmitFailure,
   parseExecutedWalletTransaction,
   parseWalletAccount,
+  walletLedgerCode,
 } from "../../src/wallet.js";
 import { PARTY, executedResult, walletAccount } from "../mocks/wallet.js";
 
@@ -117,8 +118,25 @@ describe("classifyWalletSubmitFailure", () => {
       { code: -32003, message: "LOCAL_VERDICT_LOCKED_CONTRACTS: locked" },
       "inactiveContract",
     ],
+    [
+      "an inactive contract at execute, as dapp-sdk reports it",
+      {
+        code: -32003,
+        message:
+          "Transaction with commandId c-1 failed to execute: LOCAL_VERDICT_LOCKED_CONTRACTS: locked",
+      },
+      "inactiveContract",
+    ],
     ["a user rejection", { code: 4001, message: "User rejected" }, "notCommitted"],
     ["a refusal of the wallet", { code: -32003, message: "DAML_FAILURE: boom" }, "notCommitted"],
+    [
+      "a refusal of the wallet, as dapp-sdk reports it",
+      {
+        code: -32003,
+        message: "Transaction with commandId c-1 failed to execute: DAML_AUTHORIZATION_ERROR: no",
+      },
+      "notCommitted",
+    ],
     [
       "a definite refusal at prepare",
       { code: -32603, message: "x", data: { code: "DAML_AUTHORIZATION_ERROR" } },
@@ -129,8 +147,34 @@ describe("classifyWalletSubmitFailure", () => {
     ["invalid params", { code: -32602, message: "x" }, "notCommitted"],
     ["an unauthorized request", { code: 4100, message: "x" }, "notCommitted"],
     ["an unsupported method", { code: 4200, message: "x" }, "notCommitted"],
-    ["a disconnected wallet", { code: 4900, message: "x" }, "notCommitted"],
-    ["a wallet on another chain", { code: 4901, message: "x" }, "notCommitted"],
+    ["a disconnected wallet", { code: 4900, message: "x" }, "unknown"],
+    ["a wallet on another chain", { code: 4901, message: "x" }, "unknown"],
+    [
+      "a ledger timeout the wallet calls rejected",
+      {
+        code: -32003,
+        message: "Transaction with commandId c-1 failed to execute: REQUEST_TIME_OUT: timed out",
+      },
+      "unknown",
+    ],
+    [
+      "a duplicate the wallet calls rejected",
+      {
+        code: -32003,
+        message: "Transaction with commandId c-1 failed to execute: DUPLICATE_COMMAND: exists",
+      },
+      "unknown",
+    ],
+    [
+      "a failure with no error",
+      { code: -32003, message: "Transaction with commandId c-1 failed to execute." },
+      "unknown",
+    ],
+    [
+      "a signing provider failure",
+      { code: -32003, message: "Signing provider returned status: rejected" },
+      "unknown",
+    ],
     ["a gateway that stopped waiting", { code: -32002, message: "timeout" }, "unknown"],
     ["a bare internal error", { code: -32603, message: "outcome unknown" }, "unknown"],
     [
@@ -142,5 +186,24 @@ describe("classifyWalletSubmitFailure", () => {
     ["no code", new Error("socket closed"), "unknown"],
   ])("%s is %s", (_case, rejection, outcome) => {
     expect(failure(rejection)).toBe(outcome);
+  });
+});
+
+describe("walletLedgerCode", () => {
+  const codeOf = (rejection: unknown) =>
+    walletLedgerCode(new CantonWalletRequestError("prepareExecuteAndWait", rejection));
+
+  it.each([
+    ["data.code", { code: -32603, message: "x", data: { code: "DAML_FAILURE" } }, "DAML_FAILURE"],
+    ["a -32003 message", { code: -32003, message: "CONTRACT_NOT_FOUND: x" }, "CONTRACT_NOT_FOUND"],
+    [
+      "the first code of a wrapped message",
+      { code: -32003, message: "Transaction with commandId X failed to execute: A_B: C_D: e" },
+      "A_B",
+    ],
+    ["a -32003 message without a code", { code: -32003, message: "rejected" }, undefined],
+    ["a message of another JSON-RPC code", { code: 4001, message: "DAML_FAILURE: x" }, undefined],
+  ])("reads %s", (_case, rejection, code) => {
+    expect(codeOf(rejection)).toBe(code);
   });
 });

@@ -153,38 +153,74 @@ export async function requestFromWallet(
 /** What a failed prepareExecuteAndWait says about the command */
 export type WalletSubmitOutcome = "inactiveContract" | "notCommitted" | "unknown";
 
-/** JSON-RPC codes of a request refused before any prepare, or refused by the user or the wallet */
+/**
+ * JSON-RPC codes of a request that the user or the wallet refused before any prepare. A
+ * disconnect (4900, 4901) is not among them: a wallet can lose its connection after it executed.
+ */
 const NOT_COMMITTED_WALLET_CODES: ReadonlySet<number> = new Set([
   4001, // user rejected
-  -32003, // the wallet says the signing provider or the ledger refused it
   -32600,
   -32601,
   -32602,
   4100,
   4200,
-  4900,
-  4901,
 ]);
 const WALLET_INTERNAL_ERROR_CODE = -32603;
 const WALLET_TRANSACTION_REJECTED_CODE = -32003;
-const LEDGER_CODE_PREFIX = /^([A-Z][A-Z0-9_]*):/;
+/**
+ * A ledger code in a wallet message. The wallet gateway reports a rejected execution as
+ * "<code>: <cause>", and dapp-sdk puts its own text in front: "Transaction with commandId <id>
+ * failed to execute: <code>: <cause>". The first code wins.
+ */
+const LEDGER_CODE_IN_MESSAGE = /(?:^|\s)([A-Z][A-Z0-9_]*): /;
+
+/** The fields of a JsCantonError that a wallet forwards as the data of its JSON-RPC error */
+export interface WalletLedgerErrorBody {
+  code: string;
+  cause: string;
+  grpcCodeValue?: unknown;
+  context?: unknown;
+}
+
+/**
+ * The JsCantonError in a wallet error's data. The wallet gateway forwards a ledger refusal of
+ * prepare or of ledgerApi this way, as a -32603.
+ */
+export function walletLedgerErrorBody(data: unknown): WalletLedgerErrorBody | undefined {
+  if (!isRecord(data)) return undefined;
+  return typeof data["code"] === "string" && typeof data["cause"] === "string"
+    ? (data as unknown as WalletLedgerErrorBody)
+    : undefined;
+}
+
+/**
+ * The ledger error code of a failed wallet request: `data.code`, or else, for a -32003 or a
+ * -32603, the code in the message
+ */
+export function walletLedgerCode(error: CantonWalletRequestError): string | undefined {
+  const fromData = error.ledgerCode();
+  if (fromData !== undefined) return fromData;
+  if (error.code !== WALLET_TRANSACTION_REJECTED_CODE && error.code !== WALLET_INTERNAL_ERROR_CODE)
+    return undefined;
+  return LEDGER_CODE_IN_MESSAGE.exec(error.walletMessage)?.[1];
+}
 
 /**
  * Classifies a failed prepareExecuteAndWait with an allowlist; each case not listed is unknown.
- * A -32003 is the wallet's verdict, which the SDK cannot verify.
+ * A -32003 or a -32603 settles the result only with a ledger code that refuses the command for
+ * good. The wallet gateway sends -32003 for each ledger error that is not on its own short list
+ * of unknown outcomes (REQUEST_TIME_OUT is not on it), and dapp-sdk sends -32003 for a failure
+ * that carries no error at all.
  */
 export function classifyWalletSubmitFailure(error: CantonWalletRequestError): WalletSubmitOutcome {
-  const ledgerCode =
-    error.ledgerCode() ??
-    (error.code === WALLET_TRANSACTION_REJECTED_CODE
-      ? LEDGER_CODE_PREFIX.exec(error.walletMessage)?.[1]
-      : undefined);
+  const ledgerCode = walletLedgerCode(error);
   if (ledgerCode !== undefined && isInactiveContractLedgerCode(ledgerCode))
     return "inactiveContract";
   if (error.code === undefined) return "unknown";
   if (NOT_COMMITTED_WALLET_CODES.has(error.code)) return "notCommitted";
   if (
-    error.code === WALLET_INTERNAL_ERROR_CODE &&
+    (error.code === WALLET_INTERNAL_ERROR_CODE ||
+      error.code === WALLET_TRANSACTION_REJECTED_CODE) &&
     ledgerCode !== undefined &&
     isDefiniteRefusalLedgerCode(ledgerCode)
   )
