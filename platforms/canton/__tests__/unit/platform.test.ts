@@ -75,6 +75,16 @@ describe("CantonPlatform", () => {
     expect(() => rpc.baseUrl).toThrow(/wallet-backed/);
   });
 
+  it("refuses a wallet provider without readAs: protocol clients would read as any party", () => {
+    const { provider } = mockWallet({});
+    expect(() => new CantonPlatform("Mainnet", undefined, { walletProvider: provider })).toThrow(
+      /walletProvider needs readAs/,
+    );
+    const Bound = cantonPlatformWithOptions({ walletProvider: provider });
+    expect(() => new Bound("Mainnet")).toThrow(/walletProvider needs readAs/);
+    expect(() => new Bound("Mainnet", undefined, { readAs: [OWNER] })).not.toThrow();
+  });
+
   it("prefers the configured token provider", async () => {
     const { fetchFunction, requests } = mockFetch({
       "/v2/state/ledger-end": [{ json: { offset: 1 } }],

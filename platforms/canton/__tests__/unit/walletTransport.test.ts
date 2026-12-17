@@ -1,5 +1,6 @@
 import { jest } from "@jest/globals";
 import { readHoldings } from "../../src/holdings.js";
+import type { WalletLedgerClientOptions } from "../../src/ledger.js";
 import {
   CantonLedgerClient,
   CantonWalletLedgerError,
@@ -18,7 +19,7 @@ import type { WalletReply } from "../mocks/wallet.js";
 
 function walletLedger(replies: WalletReply[]) {
   const { provider, requests } = mockWallet({ ledgerApi: replies });
-  const ledger = new CantonLedgerClient({ walletProvider: provider });
+  const ledger = new CantonLedgerClient({ walletProvider: provider, readAs: [PARTY] });
   return { ledger, requests };
 }
 
@@ -110,6 +111,7 @@ describe("wallet ledger transport", () => {
     });
     const ledger = new CantonLedgerClient({
       walletProvider: provider,
+      readAs: [PARTY],
       bounds: { timeoutMs: 1000, maxBytes: 100 },
     });
     await expect(ledger.ledgerEnd()).rejects.toThrow(/100/);
@@ -121,6 +123,7 @@ describe("wallet ledger transport", () => {
       const { provider } = mockWallet({ ledgerApi: ["hang"] });
       const ledger = new CantonLedgerClient({
         walletProvider: provider,
+        readAs: [PARTY],
         bounds: { timeoutMs: 1000, maxBytes: 1000 },
       });
       const pending = ledger.ledgerEnd();
@@ -186,6 +189,20 @@ describe("wallet ledger transport", () => {
     expect(await ledger.ledgerEnd()).toBe(7);
     const broken = walletLedger([{ result: { response: "not json" } }]);
     await expect(broken.ledger.ledgerEnd()).rejects.toThrow(/not JSON/);
+  });
+
+  it.each([
+    ["no readAs", {}],
+    ["an empty readAs", { readAs: [] }],
+  ])("refuses %s: a wallet reads as its own party only", (_case, extra) => {
+    const { provider } = mockWallet({});
+    expect(
+      () =>
+        new CantonLedgerClient({
+          walletProvider: provider,
+          ...extra,
+        } as unknown as WalletLedgerClientOptions),
+    ).toThrow(/readAs/);
   });
 
   it("has no JSON Ledger API URL, and a spread of it does not read one", () => {

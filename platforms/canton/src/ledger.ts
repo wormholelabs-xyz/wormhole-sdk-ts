@@ -549,6 +549,8 @@ export interface HttpLedgerClientOptions extends CantonLedgerClientSharedOptions
  */
 export interface WalletLedgerClientOptions extends CantonLedgerClientSharedOptions {
   walletProvider: CantonWalletProvider;
+  /** The wallet's party: a wallet reads as its own party only, never as any party */
+  readAs: readonly string[];
   baseUrl?: never;
   tokenProvider?: never;
   allowInsecureHttp?: never;
@@ -802,6 +804,10 @@ export class CantonLedgerClient {
     if (options.walletProvider !== undefined && options.baseUrl !== undefined)
       throw new Error("A ledger client takes a baseUrl or a walletProvider, not both");
     if (options.walletProvider !== undefined) {
+      if (options.readAs === undefined)
+        throw new Error(
+          "A wallet-backed ledger client needs readAs (the wallet's party): a wallet reads as its own party only",
+        );
       this.transport = new WalletLedgerTransport(options.walletProvider);
       Object.defineProperty(this, "baseUrl", {
         get(): never {

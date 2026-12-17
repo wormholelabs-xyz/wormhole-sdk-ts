@@ -113,6 +113,10 @@ export class CantonPlatform<N extends Network>
     options: CantonPlatformOptions = {},
   ) {
     super(network, config ?? networkPlatformConfigs(network, CantonPlatform._platform));
+    if (options.walletProvider !== undefined && options.readAs === undefined)
+      throw new Error(
+        "CantonPlatformOptions.walletProvider needs readAs (the wallet's party): protocol clients would otherwise read as any party, which a wallet refuses",
+      );
     this.options = options;
   }
 
@@ -155,6 +159,8 @@ export class CantonPlatform<N extends Network>
       return new CantonLedgerClient({
         ...sharedOptions,
         walletProvider: this.options.walletProvider,
+        // The constructor refuses a walletProvider without readAs.
+        readAs: this.options.readAs!,
       });
     const chainConfig = this.config[chain];
     if (!chainConfig?.rpc)
