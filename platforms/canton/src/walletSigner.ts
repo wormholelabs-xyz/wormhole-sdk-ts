@@ -31,6 +31,18 @@ import {
 
 const WALLET_SUBMIT_PATH = "prepareExecuteAndWait (wallet)";
 
+const committedBeforeFailure = new WeakMap<object, readonly TxHash[]>();
+
+/**
+ * The update ids that a CantonWalletSigner's signAndSend committed before `error` stopped it, in
+ * order; empty when none committed or for an error it did not throw. A failed transaction itself
+ * is not among them: a CantonWalletVerificationError carries its own updateId.
+ */
+export function committedUpdateIdsOf(error: unknown): readonly TxHash[] {
+  if (typeof error !== "object" || error === null) return [];
+  return committedBeforeFailure.get(error) ?? [];
+}
+
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -165,9 +177,21 @@ export class CantonWalletSigner<N extends Network, C extends CantonChains>
     return this._party;
   }
 
+  /**
+   * Sends the transactions in order. When one fails, the update ids of those committed before it
+   * are on the error: committedUpdateIdsOf(error).
+   */
   async signAndSend(txs: UnsignedTransaction<N, C>[]): Promise<TxHash[]> {
     const updateIds: TxHash[] = [];
-    for (const tx of txs) updateIds.push(await this.sendOne(tx as CantonUnsignedTransaction<N, C>));
+    for (const tx of txs) {
+      try {
+        updateIds.push(await this.sendOne(tx as CantonUnsignedTransaction<N, C>));
+      } catch (err) {
+        if (updateIds.length > 0 && typeof err === "object" && err !== null)
+          committedBeforeFailure.set(err, Object.freeze([...updateIds]));
+        throw err;
+      }
+    }
     return updateIds;
   }
 

@@ -178,8 +178,16 @@ describe("wallet ledger transport", () => {
     await expect(ledger.ledgerEnd()).rejects.toThrow(/not JSON/);
   });
 
-  it("has no JSON Ledger API URL", () => {
+  it("has no JSON Ledger API URL, and a spread of it does not read one", () => {
     const { ledger } = walletLedger([]);
     expect(() => ledger.baseUrl).toThrow(/wallet-backed/);
+    expect(Object.keys(ledger)).not.toContain("baseUrl");
+    expect(() => ({ ...ledger })).not.toThrow();
+  });
+
+  it("keeps baseUrl an own property of an HTTP client", () => {
+    const ledger = new CantonLedgerClient({ baseUrl: "https://participant.test/api" });
+    expect(Object.keys(ledger)).toContain("baseUrl");
+    expect({ ...ledger }.baseUrl.href).toBe("https://participant.test/api/");
   });
 });
