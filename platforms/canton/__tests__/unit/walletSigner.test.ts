@@ -14,6 +14,7 @@ import { CantonWalletRequestError } from "../../src/wallet.js";
 import {
   CantonWalletSigner,
   CantonWalletVerificationError,
+  committedUpdateIdsOf,
   connectCantonWallet,
 } from "../../src/walletSigner.js";
 import {
@@ -162,6 +163,32 @@ describe("CantonWalletSigner", () => {
       signer.signAndSend([unsigned(envelopeFor(1)), unsigned(envelopeFor(2))]),
     ).rejects.toBeInstanceOf(CantonWalletRequestError);
     expect(requests).toHaveLength(1);
+  });
+
+  it("keeps the update ids committed before a failure on the error", async () => {
+    const allocation = envelopeFor(1);
+    const first = executed(allocation, "update-allocation");
+    const { signer } = walletSigner({
+      prepareExecuteAndWait: [
+        first.prepareExecuteAndWait,
+        { rejection: { code: 4001, message: "User rejected" } },
+      ],
+      ledgerApi: [first.ledgerApi],
+    });
+    const error = await signer
+      .signAndSend([unsigned(allocation), unsigned(envelopeFor(2))])
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(CantonWalletRequestError);
+    expect(committedUpdateIdsOf(error)).toEqual(["update-allocation"]);
+
+    const { signer: failingFirst } = walletSigner({
+      prepareExecuteAndWait: [{ rejection: { code: 4001, message: "User rejected" } }],
+    });
+    const none = await failingFirst
+      .signAndSend([unsigned(envelopeFor(1))])
+      .catch((err: unknown) => err);
+    expect(committedUpdateIdsOf(none)).toEqual([]);
+    expect(committedUpdateIdsOf("not an object")).toEqual([]);
   });
 
   it("makes no wallet call for no transactions", async () => {

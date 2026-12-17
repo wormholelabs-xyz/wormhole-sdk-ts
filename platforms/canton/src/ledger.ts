@@ -788,6 +788,12 @@ export class CantonLedgerClient {
   readonly readAs: readonly string[] | undefined;
   /** See CantonLedgerClientOptions.corePackageIds */
   readonly corePackageIds: CorePackageIds | undefined;
+  /**
+   * Base URL of the JSON Ledger API: an own, enumerable property of an HTTP client, as before the
+   * wallet transport. A wallet-backed client has none: reading it throws, and it is not
+   * enumerable there, so a spread or Object.keys of the client does not read it.
+   */
+  declare readonly baseUrl: URL;
   private readonly transport: CantonLedgerTransport;
   private readonly bounds: HttpBounds;
   private readonly submitBounds: HttpBounds;
@@ -795,11 +801,19 @@ export class CantonLedgerClient {
   constructor(options: CantonLedgerClientOptions) {
     if (options.walletProvider !== undefined && options.baseUrl !== undefined)
       throw new Error("A ledger client takes a baseUrl or a walletProvider, not both");
-    if (options.walletProvider !== undefined)
+    if (options.walletProvider !== undefined) {
       this.transport = new WalletLedgerTransport(options.walletProvider);
-    else if (options.baseUrl !== undefined)
-      this.transport = new HttpLedgerTransport(options as HttpLedgerClientOptions);
-    else throw new Error("A ledger client needs a baseUrl or a walletProvider");
+      Object.defineProperty(this, "baseUrl", {
+        get(): never {
+          throw new Error("A wallet-backed ledger client has no JSON Ledger API URL");
+        },
+        enumerable: false,
+      });
+    } else if (options.baseUrl !== undefined) {
+      const transport = new HttpLedgerTransport(options as HttpLedgerClientOptions);
+      this.transport = transport;
+      Object.defineProperty(this, "baseUrl", { value: transport.baseUrl, enumerable: true });
+    } else throw new Error("A ledger client needs a baseUrl or a walletProvider");
     this.disclosureSource = options.disclosureSource;
     const instrumentDecimals: Record<string, number> = {};
     for (const [instrument, decimals] of Object.entries(options.instrumentDecimals ?? {}))
@@ -816,12 +830,6 @@ export class CantonLedgerClient {
       ...this.bounds,
       timeoutMs: options.submitTimeoutMs ?? LEDGER_SUBMIT_TIMEOUT_MS,
     };
-  }
-
-  /** Base URL of the JSON Ledger API. Throws for a wallet-backed client. */
-  get baseUrl(): URL {
-    if (this.transport instanceof HttpLedgerTransport) return this.transport.baseUrl;
-    throw new Error("A wallet-backed ledger client has no JSON Ledger API URL");
   }
 
   /** One request through the transport */
