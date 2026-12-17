@@ -521,7 +521,7 @@ export interface CantonLedgerClientSharedOptions {
    */
   readAs?: readonly string[];
   /**
-   * Pinned wormhole-core package ids that the core protocol client built on this connection uses
+   * Pinned wormhole-core-bridge package ids that the core protocol client built on this connection uses
    * (CantonPlatformOptions.corePackageIds), for a network that has no entry in corePackageIds.
    */
   corePackageIds?: CorePackageIds;

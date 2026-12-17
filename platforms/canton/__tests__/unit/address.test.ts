@@ -160,9 +160,9 @@ describe("id parsers", () => {
       moduleName: "Wormhole.Core.State",
       entityName: "CoreState",
     });
-    expect(() => parseCantonTemplateId("#wormhole-core:Wormhole.Core.State:CoreState")).toThrow(
-      /64 lowercase hex/,
-    );
+    expect(() =>
+      parseCantonTemplateId("#wormhole-core-bridge:Wormhole.Core.State:CoreState"),
+    ).toThrow(/64 lowercase hex/);
     expect(() => parseCantonTemplateId(`${packageId}:CoreState`)).toThrow(/Template id/);
   });
 });

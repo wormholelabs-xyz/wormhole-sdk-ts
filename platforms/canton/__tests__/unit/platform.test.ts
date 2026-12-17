@@ -10,7 +10,7 @@ import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
 import { mockWallet } from "../mocks/wallet.js";
 import { readMainPackageIdOfDar } from "../fixtures/damlArchive.js";
 
-// The built wormhole-core DAR, whose main package id CORE_PACKAGE_ID must equal. The DAR is not in
+// The built wormhole-core-bridge DAR, whose main package id CORE_PACKAGE_ID must equal. The DAR is not in
 // this repository: the check runs when CANTON_CORE_DAR names a local build.
 const CORE_DAR_PATH = process.env["CANTON_CORE_DAR"];
 const itWithCoreDar = CORE_DAR_PATH ? it : it.skip;
@@ -349,7 +349,7 @@ describe("CantonPlatform", () => {
 });
 
 describe("pinned core package ids", () => {
-  itWithCoreDar("pins the main package id of the built wormhole-core DAR", () => {
+  itWithCoreDar("pins the main package id of the built wormhole-core-bridge DAR", () => {
     expect(CORE_PACKAGE_ID).toBe(readMainPackageIdOfDar(readFileSync(CORE_DAR_PATH!)));
   });
 
@@ -361,7 +361,7 @@ describe("pinned core package ids", () => {
 
   it("knows Devnet (LocalNet) only, and takes an override", () => {
     expect(pinnedCorePackageIds("Devnet")).toEqual([CORE_PACKAGE_ID]);
-    expect(() => pinnedCorePackageIds("Mainnet")).toThrow(/No wormhole-core package id/);
+    expect(() => pinnedCorePackageIds("Mainnet")).toThrow(/No wormhole-core-bridge package id/);
     expect(
       pinnedCorePackageIds("Mainnet", { current: "aa".repeat(32), retiring: "bb".repeat(32) }),
     ).toEqual(["aa".repeat(32), "bb".repeat(32)]);

@@ -349,7 +349,7 @@ describe("CantonLedgerClient", () => {
     const client = new CantonLedgerClient({ baseUrl: "https://ledger", fetch: fetchFunction });
     const contracts = await client.activeContracts(
       PARTY,
-      { kind: "templates", templateIds: ["#wormhole-core:Wormhole.Core.State:CoreState"] },
+      { kind: "templates", templateIds: ["#wormhole-core-bridge:Wormhole.Core.State:CoreState"] },
       { includeCreatedEventBlob: true },
     );
     expect(contracts).toHaveLength(1);
@@ -365,7 +365,7 @@ describe("CantonLedgerClient", () => {
                 identifierFilter: {
                   TemplateFilter: {
                     value: {
-                      templateId: "#wormhole-core:Wormhole.Core.State:CoreState",
+                      templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState",
                       includeCreatedEventBlob: true,
                     },
                   },

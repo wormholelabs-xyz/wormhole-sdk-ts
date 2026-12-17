@@ -8,7 +8,7 @@ const canton = async (): Promise<PlatformDefinition<"Canton">> =>
  * A Canton platform loader with CantonPlatformOptions bound, for
  * `wormhole(network, [cantonWithOptions({ ... })], config)`: the token provider, the disclosure
  * source or the URL of the core disclosure service, the readers of a transaction, the pinned
- * wormhole-core package ids.
+ * wormhole-core-bridge package ids.
  */
 export const cantonWithOptions =
   (options: CantonPlatformOptions) => async (): Promise<PlatformDefinition<"Canton">> =>

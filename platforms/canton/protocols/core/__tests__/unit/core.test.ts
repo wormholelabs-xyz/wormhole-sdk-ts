@@ -136,7 +136,7 @@ describe("construction", () => {
     );
     expect(
       () => new CantonWormholeCore("Mainnet", "Canton", ledger, { coreBridge: SANDBOX_GG }),
-    ).toThrow(/No wormhole-core package id is known for Canton Mainnet/);
+    ).toThrow(/No wormhole-core-bridge package id is known for Canton Mainnet/);
     const core = new CantonWormholeCore("Devnet", "Canton", ledger, { coreBridge: SANDBOX_GG });
     expect(core.packageIds).toEqual([CORE_PACKAGE_ID]);
   });
@@ -235,7 +235,7 @@ describe("pinned package ids of the connection", () => {
     const contracts = { coreBridge: SANDBOX_GG };
     const bare = new CantonLedgerClient({ baseUrl: "https://participant.test" });
     expect(() => new CantonWormholeCore("Mainnet", "Canton", bare, contracts)).toThrow(
-      /No wormhole-core package id is known for Canton Mainnet/,
+      /No wormhole-core-bridge package id is known for Canton Mainnet/,
     );
     const deadline = "2026-12-08T00:00:00Z";
     const connection = new CantonLedgerClient({
@@ -325,7 +325,7 @@ describe("getters", () => {
     const entry = coreState();
     entry.templateId = entry.templateId.replace(CORE_PACKAGE_ID, OTHER_PACKAGE);
     await expect(setup({}, [entry]).core.getMessageFee()).rejects.toThrow(
-      /has package abab.*; pinned: 1c9e2ffa/,
+      new RegExp(`has package abab.*; pinned: ${CORE_PACKAGE_ID}`),
     );
     const pinnedElsewhere = setup({}, [coreState()], {
       corePackageIds: { current: OTHER_PACKAGE },
@@ -381,7 +381,7 @@ describe("emitters", () => {
     );
     const filter = (requests[1]!.body as any).eventFormat.filtersByParty[SANDBOX_PUBLISHER];
     expect(filter.cumulative[0].identifierFilter.TemplateFilter.value.templateId).toBe(
-      "#wormhole-core:Wormhole.Core.State:Emitter",
+      "#wormhole-core-bridge:Wormhole.Core.State:Emitter",
     );
   });
 
@@ -405,7 +405,7 @@ describe("publishMessage", () => {
     expect(rest).toHaveLength(0);
     const envelope = tx!.transaction;
     expect(exerciseOf(tx!)).toEqual({
-      templateId: "#wormhole-core:Wormhole.Core.State:Emitter",
+      templateId: "#wormhole-core-bridge:Wormhole.Core.State:Emitter",
       contractId: `00${"0".repeat(64)}`,
       choice: "PublishMessage",
       choiceArgument: {
@@ -521,7 +521,7 @@ describe("registerEmitter", () => {
     const { core } = setup({}, [coreState(), withoutPayload(emitterRegistry())]);
     const [tx] = await collect(core.registerEmitter(SANDBOX_PUBLISHER, FEE_ALLOCATION));
     expect(exerciseOf(tx!)).toEqual({
-      templateId: "#wormhole-core:Wormhole.Core.State:EmitterRegistry",
+      templateId: "#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry",
       contractId: SANDBOX_EMITTER_REGISTRY.contractId,
       choice: "RegisterEmitter",
       choiceArgument: {
@@ -678,7 +678,7 @@ describe("retireEmitter", () => {
     expect(rest).toHaveLength(0);
     const envelope = tx!.transaction;
     expect(exerciseOf(tx!)).toEqual({
-      templateId: "#wormhole-core:Wormhole.Core.State:Emitter",
+      templateId: "#wormhole-core-bridge:Wormhole.Core.State:Emitter",
       contractId: `00${"7".padStart(64, "0")}`,
       choice: "RetireEmitter",
       choiceArgument: {
@@ -763,7 +763,7 @@ describe("verifyMessage", () => {
     });
     const [tx] = await collect(setup().core.verifyMessage(SANDBOX_PUBLISHER, vaa));
     const exercise = exerciseOf(tx!);
-    expect(exercise.templateId).toBe("#wormhole-core:Wormhole.Core.State:CoreState");
+    expect(exercise.templateId).toBe("#wormhole-core-bridge:Wormhole.Core.State:CoreState");
     expect(exercise.contractId).toBe(SANDBOX_CORE_STATE.contractId);
     expect(exercise.choice).toBe("ParseAndVerifyVAA");
     expect(exercise.choiceArgument.verifier).toBe(SANDBOX_PUBLISHER);
@@ -934,7 +934,9 @@ describe("parseTransaction and parseMessages", () => {
     expect(crossPackage.messages.map((message) => message.sequence)).toEqual([0n]);
     expect(crossPackage.dropped).toEqual([
       expect.stringMatching(
-        /node 7 publishes on an Emitter of this transaction: the transaction creates the Emitter under package abab.*, and package 1c9e2ffa.* executes the publish/,
+        new RegExp(
+          `node 7 publishes on an Emitter of this transaction: the transaction creates the Emitter under package abab.*, and package ${CORE_PACKAGE_ID} executes the publish`,
+        ),
       ),
     ]);
 
@@ -962,7 +964,11 @@ describe("parseTransaction and parseMessages", () => {
   });
 
   it("counts a publish of the retiring package only before its deadline", async () => {
-    // The recorded transaction has record time 2026-12-07T16:26:52.115703Z.
+    const recordTime = SANDBOX_PUBLISH_UPDATE.update.Transaction.value.recordTime;
+    const recordTimeMs = Date.parse(recordTime);
+    expect(recordTime).toMatch(/\.\d{6}Z$/);
+    const millisecondsAfterRecordTime = (offsetMs: number) =>
+      new Date(recordTimeMs + offsetMs).toISOString();
     const retiring = (retiringAcceptedBefore?: string | Date) => ({
       corePackageIds: {
         current: OTHER_PACKAGE,
@@ -975,21 +981,22 @@ describe("parseTransaction and parseMessages", () => {
         UPDATE_ID,
         SANDBOX_PUBLISHER,
       );
-    expect(await parse(retiring("2026-12-07T16:26:53Z"))).toHaveLength(1);
-    expect(await parse(retiring(new Date("2026-12-07T16:26:52.116Z")))).toHaveLength(1);
+    expect(await parse(retiring(millisecondsAfterRecordTime(1000)))).toHaveLength(1);
+    expect(await parse(retiring(new Date(recordTimeMs + 1)))).toHaveLength(1);
     // The deadline is exclusive, and a record time in the deadline's millisecond is refused.
-    await expect(parse(retiring("2026-12-07T16:26:52.115Z"))).rejects.toThrow(
-      /executes the retiring package 1c9e2ffa.*: the record time 2026-12-07T16:26:52.115703Z is not before the deadline 2026-12-07T16:26:52.115Z/,
+    const deadlineInRecordMillisecond = millisecondsAfterRecordTime(0);
+    await expect(parse(retiring(deadlineInRecordMillisecond))).rejects.toThrow(
+      `executes the retiring package ${CORE_PACKAGE_ID}: the record time ${recordTime} is not before the deadline ${deadlineInRecordMillisecond}`,
     );
-    await expect(parse(retiring("2026-12-01T00:00:00Z"))).rejects.toThrow(
+    await expect(parse(retiring(millisecondsAfterRecordTime(-86_400_000)))).rejects.toThrow(
       /is not before the deadline/,
     );
     // As the watcher does: no record time, no publish under the retiring package.
     const withoutRecordTime = update();
     delete withoutRecordTime.update.Transaction.value.recordTime;
-    await expect(parse(retiring("2026-12-08T00:00:00Z"), withoutRecordTime)).rejects.toThrow(
-      /the transaction has no record time/,
-    );
+    await expect(
+      parse(retiring(millisecondsAfterRecordTime(1000)), withoutRecordTime),
+    ).rejects.toThrow(/the transaction has no record time/);
     // Without a configured deadline the SDK cannot tell: the publish counts.
     expect(await parse(retiring(), withoutRecordTime)).toHaveLength(1);
     // The deadline does not apply to the current package.

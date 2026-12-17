@@ -37,7 +37,7 @@ const fixed64Field = (field: number, value: bigint) => {
   return [...tag(field, 1), ...bytes];
 };
 
-const PACKAGE_ID = "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225";
+const PACKAGE_ID = "eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07";
 const OTHER_PACKAGE_ID = "ef".repeat(32);
 const GG = `guardianGovernance::1220${"aa".repeat(32)}`;
 const FEE = `feeCustody::1220${"bb".repeat(32)}`;
@@ -68,7 +68,7 @@ interface FatOptions {
 function fatContractInstance(options: FatOptions = {}): number[] {
   return [
     ...bytesField(1, encoding.hex.decode(options.contractId ?? CONTRACT_ID)),
-    ...stringField(2, "wormhole-core"),
+    ...stringField(2, "wormhole-core-bridge"),
     ...(options.omitTemplate
       ? []
       : bytesField(
@@ -118,7 +118,7 @@ describe("readCreatedEventBlob", () => {
     expect(readCreatedEventBlob(blob({ stakeholders: [OBSERVER] }))).toEqual({
       version: "2.1",
       contractId: CONTRACT_ID,
-      packageName: "wormhole-core",
+      packageName: "wormhole-core-bridge",
       templateId: TEMPLATE_ID,
       signatories: [FEE, GG].sort(),
       nonSignatoryStakeholders: [OBSERVER],
@@ -147,12 +147,12 @@ describe("readCreatedEventBlob", () => {
   it("does not depend on field order", () => {
     const fields = fatContractInstance();
     const reordered = [
-      ...stringField(2, "wormhole-core"),
+      ...stringField(2, "wormhole-core-bridge"),
       ...bytesField(1, encoding.hex.decode(CONTRACT_ID)),
     ];
     const rest = fatContractInstance().slice(
       bytesField(1, encoding.hex.decode(CONTRACT_ID)).length +
-        stringField(2, "wormhole-core").length,
+        stringField(2, "wormhole-core-bridge").length,
     );
     expect(readCreatedEventBlob(versioned([...reordered, ...rest]))).toEqual(
       readCreatedEventBlob(versioned(fields)),
@@ -308,7 +308,7 @@ describe("anchor checks", () => {
   it("rejects a package-name template reference", () => {
     expect(() =>
       checkPinnedPackage(
-        disclosed({ templateId: "#wormhole-core:Wormhole.Core.State:CoreState" }),
+        disclosed({ templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState" }),
         [PACKAGE_ID],
       ),
     ).toThrow(/64 lowercase hex/);

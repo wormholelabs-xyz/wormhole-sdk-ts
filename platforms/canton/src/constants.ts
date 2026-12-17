@@ -1,13 +1,13 @@
 import type { Network } from "@wormhole-foundation/sdk-connect";
 
 /** Package name of the Wormhole core bridge Daml package */
-export const CORE_PACKAGE_NAME = "wormhole-core";
+export const CORE_PACKAGE_NAME = "wormhole-core-bridge";
 
-/** Package id of wormhole-core 0.15.0, the only version on the guardians' approved list */
-export const CORE_PACKAGE_ID = "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225";
+/** Package id of wormhole-core-bridge 0.15.0, the only version on the guardians' approved list */
+export const CORE_PACKAGE_ID = "eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07";
 
 /**
- * The pinned wormhole-core package of a network. Guardians accept a publish under the current
+ * The pinned wormhole-core-bridge package of a network. Guardians accept a publish under the current
  * package id, or under one retiring id during an upgrade window.
  */
 export interface CorePackageIds {
@@ -23,7 +23,7 @@ export interface CorePackageIds {
 }
 
 /**
- * Pinned wormhole-core packages per network. Testnet and Mainnet are added once the core is
+ * Pinned wormhole-core-bridge packages per network. Testnet and Mainnet are added once the core is
  * deployed there; until then the caller passes them in its config.
  */
 export const corePackageIds: { readonly [N in Network]?: CorePackageIds } = {
@@ -33,7 +33,7 @@ export const corePackageIds: { readonly [N in Network]?: CorePackageIds } = {
 /** The pinned package ids of a network, current first. Throws if the network has none. */
 export function pinnedCorePackageIds(network: Network, override?: CorePackageIds): string[] {
   const ids = override ?? corePackageIds[network];
-  if (!ids) throw new Error(`No wormhole-core package id is known for Canton ${network}`);
+  if (!ids) throw new Error(`No wormhole-core-bridge package id is known for Canton ${network}`);
   return ids.retiring ? [ids.current, ids.retiring] : [ids.current];
 }
 
@@ -45,7 +45,7 @@ export interface RetiringCorePackage {
 }
 
 /**
- * The retiring wormhole-core package of a network with its deadline, when both are configured.
+ * The retiring wormhole-core-bridge package of a network with its deadline, when both are configured.
  * Throws when a deadline is set without a retiring id, or is not a valid time.
  */
 export function retiringCorePackage(

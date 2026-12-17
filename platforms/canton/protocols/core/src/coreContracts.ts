@@ -1,4 +1,4 @@
-// Daml-facing definitions of the Wormhole core package (wormhole-core 0.15.0, module
+// Daml-facing definitions of the Wormhole core package (wormhole-core-bridge 0.15.0, module
 // Wormhole.Core.State): record layouts, payload decoders and choice arguments. Everything that
 // depends on the Daml source of the core lives here, so a new core version changes this file.
 import type { DamlJson, DisclosedContractRef, LfType } from "@wormhole-foundation/sdk-canton";
@@ -82,7 +82,7 @@ const INSTRUMENT_ID: LfType = lfType.record("InstrumentId", [
   ["id", lfType.text],
 ]);
 
-/** Wormhole.Core.State.CoreState (wormhole-core 0.15.0) */
+/** Wormhole.Core.State.CoreState (wormhole-core-bridge 0.15.0) */
 export const CORE_STATE_LAYOUT: LfType = lfType.record("CoreState", [
   ["guardianGovernance", lfType.party],
   ["chainId", lfType.int64],
@@ -97,7 +97,7 @@ export const CORE_STATE_LAYOUT: LfType = lfType.record("CoreState", [
   ["genesisGuardianSetIndex", lfType.int64],
 ]);
 
-/** Wormhole.Core.State.EmitterRegistry (wormhole-core 0.15.0) */
+/** Wormhole.Core.State.EmitterRegistry (wormhole-core-bridge 0.15.0) */
 export const EMITTER_REGISTRY_LAYOUT: LfType = lfType.record("EmitterRegistry", [
   ["guardianGovernance", lfType.party],
   ["onboardingFeeAdmin", lfType.party],
@@ -105,7 +105,7 @@ export const EMITTER_REGISTRY_LAYOUT: LfType = lfType.record("EmitterRegistry", 
   ["nextId", lfType.int64],
 ]);
 
-/** Wormhole.Core.State.ReplayRootRegistry (wormhole-core 0.15.0) */
+/** Wormhole.Core.State.ReplayRootRegistry (wormhole-core-bridge 0.15.0) */
 export const REPLAY_ROOT_REGISTRY_LAYOUT: LfType = lfType.record("ReplayRootRegistry", [
   ["guardianGovernance", lfType.party],
   ["onboardingFeeAdmin", lfType.party],

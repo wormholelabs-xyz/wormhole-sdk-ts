@@ -3,8 +3,8 @@
 //
 //   DPM_SDK_VERSION=3.7.3 dpm sandbox --json-api-port 7575        (from an empty directory)
 //   CANTON_JSON_API_URL=http://localhost:7575 \
-//   CANTON_CORE_DAR=<wormhole>/canton/core/.daml/dist/wormhole-core-0.15.0.dar \
-//   CANTON_TEST_DAR=<wormhole>/canton/test/.daml/dist/wormhole-core-test-0.1.0.dar npm test
+//   CANTON_CORE_DAR=<wormhole>/canton/core/.daml/dist/wormhole-core-bridge-0.15.0.dar \
+//   CANTON_TEST_DAR=<wormhole>/canton/test/.daml/dist/wormhole-core-bridge-test-0.1.0.dar npm test
 //
 // The test DAR supplies Test.MockToken:MockAllocation, the CIP-0056 allocation that pays the
 // registration fee (minimumRegistrationFee, 1 unit of 10^-10) and the message fee of the core
@@ -65,7 +65,7 @@ const MESSAGE_FEE_DECIMAL = "0.0000000007";
 const REGISTRATION_FEE_UNITS = "1";
 /** The registration fee as a Daml Decimal */
 const REGISTRATION_FEE_DECIMAL = "0.0000000001";
-const MOCK_ALLOCATION_TEMPLATE = "#wormhole-core-test:Test.MockToken:MockAllocation";
+const MOCK_ALLOCATION_TEMPLATE = "#wormhole-core-bridge-test:Test.MockToken:MockAllocation";
 
 // A test guardian key; never a real guardian.
 const GUARDIAN_PRIVATE_KEY = "cfb12303a19cde580bb4dd771639b0d26bc68353645571a8cff516ab2ee113a0";
@@ -239,7 +239,7 @@ describeLedger("Canton core protocol on a ledger", () => {
       [gg, fee],
       {
         CreateCommand: {
-          templateId: "#wormhole-core:Wormhole.Core.State:CoreState",
+          templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState",
           createArguments: {
             guardianGovernance: gg,
             chainId: "75",
@@ -274,7 +274,7 @@ describeLedger("Canton core protocol on a ledger", () => {
       [gg],
       {
         CreateCommand: {
-          templateId: "#wormhole-core:Wormhole.Core.State:EmitterRegistry",
+          templateId: "#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry",
           createArguments: {
             guardianGovernance: gg,
             onboardingFeeAdmin: instrumentAdmin,
@@ -483,7 +483,7 @@ describeLedger("Canton core protocol on a ledger", () => {
                   identifierFilter: {
                     TemplateFilter: {
                       value: {
-                        templateId: "#wormhole-core:Wormhole.Core.State:Emitter",
+                        templateId: "#wormhole-core-bridge:Wormhole.Core.State:Emitter",
                         includeCreatedEventBlob: false,
                       },
                     },
@@ -673,7 +673,7 @@ describeLedger("Canton core protocol on a ledger", () => {
                 identifierFilter: {
                   TemplateFilter: {
                     value: {
-                      templateId: "#wormhole-core:Wormhole.Core.State:Emitter",
+                      templateId: "#wormhole-core-bridge:Wormhole.Core.State:Emitter",
                       includeCreatedEventBlob: true,
                     },
                   },
@@ -844,7 +844,7 @@ describeLedger("Canton core protocol on a ledger", () => {
               commands: [
                 {
                   ExerciseCommand: {
-                    templateId: "#wormhole-core:Wormhole.Core.State:CoreState",
+                    templateId: "#wormhole-core-bridge:Wormhole.Core.State:CoreState",
                     contractId: disclosed.contractId,
                     choice: "ParseAndVerifyVAA",
                     choiceArgument: {

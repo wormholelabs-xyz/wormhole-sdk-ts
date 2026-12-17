@@ -42,8 +42,23 @@ const ROGUE = `rogue::1220${"cc".repeat(32)}`;
 const SYNCHRONIZER = FEE_SANDBOX_CORE_STATE.synchronizerId;
 const REGISTRY_PACKAGE = "cd".repeat(32);
 const INSTRUMENT = { admin: FEE_SANDBOX_INSTRUMENT_ADMIN, id: "TestCoin" };
+const RECORDED_ALLOCATION_EVENTS = FEE_SANDBOX_ALLOCATION_ACTIVE_CONTRACTS.map(
+  (entry) => entry.contractEntry.JsActiveContract.createdEvent,
+);
+const LAST_ALLOCATION_CREATED_MS = Math.max(
+  ...RECORDED_ALLOCATION_EVENTS.map((event) => Date.parse(event.createdAt)),
+);
+const LAST_ALLOCATION_SETTLE_BEFORE_MS = Math.max(
+  ...RECORDED_ALLOCATION_EVENTS.map((event) =>
+    Date.parse(event.createArgument.allocation.settlement.settleBefore),
+  ),
+);
 /** A time at which three of the recorded allocations have not expired */
-const RECORDED_NOW = new Date("2026-12-11T17:10:00.000Z");
+const RECORDED_NOW = new Date(LAST_ALLOCATION_CREATED_MS + 6 * 60_000);
+const minutesFromRecordedNow = (minutes: number) =>
+  new Date(RECORDED_NOW.getTime() + minutes * 60_000).toISOString();
+/** A time at which every recorded allocation has expired */
+const AFTER_EVERY_ALLOCATION_EXPIRES = new Date(LAST_ALLOCATION_SETTLE_BEFORE_MS + 60_000);
 /** The recorded allocation of 7 units to the fee recipient that settles one hour later */
 const USABLE_ALLOCATION =
   FEE_SANDBOX_ALLOCATION_ACTIVE_CONTRACTS[6].contractEntry.JsActiveContract.createdEvent.contractId;
@@ -93,7 +108,7 @@ function holdingEntry(n: number, amount: string, owner = FEE_SANDBOX_PUBLISHER) 
         createdEvent: {
           contractId: cid(n),
           templateId: `${REGISTRY_PACKAGE}:Registry.Holding:Holding`,
-          createdAt: "2026-12-11T16:00:00Z",
+          createdAt: minutesFromRecordedNow(-70),
           interfaceViews: [
             {
               interfaceId: `${"ab".repeat(32)}:Splice.Api.Token.HoldingV1:Holding`,
@@ -411,7 +426,7 @@ describe("feeAllocation", () => {
     const { core, registry } = setup(allocationsReply());
     await expect(
       core.feeAllocation(FEE_SANDBOX_PUBLISHER, registry, {
-        now: new Date("2026-12-11T18:04:00.000Z"),
+        now: AFTER_EVERY_ALLOCATION_EXPIRES,
       }),
     ).rejects.toThrow(/has no allocation that pays the fee of 7/);
     const unsigned = clone(FEE_SANDBOX_ALLOCATION_ACTIVE_CONTRACTS);
@@ -510,12 +525,12 @@ describe("allocateFee", () => {
     expect(exercise.choice).toBe("AllocationFactory_Allocate");
     const argument = exercise.choiceArgument;
     expect(argument.expectedAdmin).toBe(FEE_SANDBOX_INSTRUMENT_ADMIN);
-    expect(argument.requestedAt).toBe("2026-12-11T17:09:00.000Z");
+    expect(argument.requestedAt).toBe(minutesFromRecordedNow(-1));
     expect(argument.allocation.settlement).toMatchObject({
       executor: FEE_SANDBOX_PUBLISHER,
-      requestedAt: "2026-12-11T17:09:00.000Z",
-      allocateBefore: "2026-12-11T17:20:00.000Z",
-      settleBefore: "2026-12-11T17:20:00.000Z",
+      requestedAt: minutesFromRecordedNow(-1),
+      allocateBefore: minutesFromRecordedNow(10),
+      settleBefore: minutesFromRecordedNow(10),
     });
     const reference = argument.allocation.settlement.settlementRef.id as string;
     expect(reference).toMatch(new RegExp(`^${FEE_ALLOCATION_REFERENCE_PREFIX}[0-9a-f]{32}$`));
@@ -558,7 +573,7 @@ describe("allocateFee", () => {
     const argument = exerciseOf(tx!).choiceArgument;
     expect(argument.allocation.transferLeg.amount).toBe("0.0000000001");
     expect(argument.allocation.settlement.settlementRef).toEqual({ id: "registration", cid: null });
-    expect(argument.allocation.settlement.settleBefore).toBe("2026-12-11T17:11:00.000Z");
+    expect(argument.allocation.settlement.settleBefore).toBe(minutesFromRecordedNow(1));
     expect(argument.inputHoldingCids).toEqual([cid(2)]);
     expect(tx!.transaction.commandId).toBe("my-allocation");
   });

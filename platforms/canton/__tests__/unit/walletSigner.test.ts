@@ -30,7 +30,7 @@ import {
 } from "../mocks/wallet.js";
 import type { WalletReply } from "../mocks/wallet.js";
 
-const PACKAGE_ID = "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225";
+const PACKAGE_ID = "eac4e3620b6f339bd3d0fe91729b39d434752b08e2af1c3a5b13afa04f1fff07";
 
 function envelopeFor(
   coreStateNumber: number,
