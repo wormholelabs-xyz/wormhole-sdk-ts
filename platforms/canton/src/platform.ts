@@ -27,6 +27,7 @@ import { GuardianDisclosureSource } from "./disclosure.js";
 import { readHoldings, unlockedBalance } from "./holdings.js";
 import type { FetchFunction, TokenProvider } from "./ledger.js";
 import { CantonLedgerClient, staticTokenProvider } from "./ledger.js";
+import type { CantonWalletProvider } from "./wallet.js";
 import type { CantonChains, CantonPlatformType } from "./types.js";
 import { _platform } from "./types.js";
 
@@ -67,7 +68,16 @@ export interface CantonPlatformOptions {
    * token is sent to it. Default: true on Devnet, false on Testnet and Mainnet.
    */
   allowInsecureHttp?: boolean;
+  /** Fetch for the JSON Ledger API and the disclosure service */
   fetch?: FetchFunction;
+  /**
+   * Read the ledger through this CIP-0103 wallet instead of the chain's rpc. getRpc then builds
+   * a read-only client through the wallet's ledgerApi (see WalletLedgerClientOptions), so the
+   * routes and protocol clients read as the wallet's user; the chain's rpc, tokenProvider,
+   * allowInsecureHttp and fetch are not used for the ledger. Set readAs to the wallet's party.
+   * Submit through a CantonWalletSigner (connectCantonWallet).
+   */
+  walletProvider?: CantonWalletProvider;
 }
 
 // A physical synchronizer id ends with "::<protocol>-<serial>"; the Ledger API takes the logical id.
@@ -128,25 +138,33 @@ export class CantonPlatform<N extends Network>
   }
 
   override getRpc<C extends CantonChains>(chain: C): CantonLedgerClient {
-    const chainConfig = this.config[chain];
-    if (!chainConfig?.rpc)
-      throw new Error(
-        `No JSON Ledger API URL is configured for ${chain}; there is no default, set the chain's rpc`,
-      );
-    const token = bearerToken(chainConfig.httpHeaders);
     // A configured source travels with the connection, so protocol clients built from it
     // (chain.getWormholeCore()) use it. Without one they use the network's disclosure service.
     const configuredSource =
       this.options.disclosureSource !== undefined ||
       this.options.coreDisclosureServiceUrl !== undefined;
-    return new CantonLedgerClient({
-      baseUrl: chainConfig.rpc,
+    const sharedOptions = {
       ...(configuredSource ? { disclosureSource: this.disclosureSource() } : {}),
       ...(this.options.instrumentDecimals
         ? { instrumentDecimals: this.options.instrumentDecimals }
         : {}),
       ...(this.options.readAs ? { readAs: this.options.readAs } : {}),
       ...(this.options.corePackageIds ? { corePackageIds: this.options.corePackageIds } : {}),
+    };
+    if (this.options.walletProvider)
+      return new CantonLedgerClient({
+        ...sharedOptions,
+        walletProvider: this.options.walletProvider,
+      });
+    const chainConfig = this.config[chain];
+    if (!chainConfig?.rpc)
+      throw new Error(
+        `No JSON Ledger API URL is configured for ${chain}; there is no default, set the chain's rpc`,
+      );
+    const token = bearerToken(chainConfig.httpHeaders);
+    return new CantonLedgerClient({
+      baseUrl: chainConfig.rpc,
+      ...sharedOptions,
       allowInsecureHttp: this.options.allowInsecureHttp ?? this.network === "Devnet",
       ...(this.options.tokenProvider
         ? { tokenProvider: this.options.tokenProvider }
