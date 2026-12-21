@@ -14,6 +14,7 @@ export * from "./registry.js";
 export * from "./allocations.js";
 export * from "./transfers.js";
 export * from "./unsignedTransaction.js";
+export * from "./signedTransaction.js";
 export * from "./signer.js";
 export * from "./walletSigner.js";
 export * from "./chain.js";

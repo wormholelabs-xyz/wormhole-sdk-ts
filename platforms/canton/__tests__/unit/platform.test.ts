@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { Network } from "@wormhole-foundation/sdk-connect";
 import { Wormhole, networkPlatformConfigs } from "@wormhole-foundation/sdk-connect";
 import { CantonAddress } from "../../src/address.js";
 import { CantonChain } from "../../src/chain.js";
@@ -285,19 +286,6 @@ describe("CantonPlatform", () => {
     );
   });
 
-  it("throws a clear error for methods that are not implemented yet", async () => {
-    const { ledger } = mockLedger({});
-    expect(() => CantonPlatform.nativeTokenId("Devnet", "Canton")).toThrow(
-      "CantonPlatform.nativeTokenId is not implemented yet: it needs the Canton Coin instrument",
-    );
-    expect(() =>
-      CantonPlatform.isNativeTokenId("Devnet", "Canton", Wormhole.tokenId("Canton", "native")),
-    ).toThrow(/needs the Canton Coin instrument/);
-    await expect(CantonPlatform.sendWait("Canton", ledger, [])).rejects.toThrow(
-      /needs external-party execution/,
-    );
-  });
-
   it("hands the configured core package ids to protocol clients through the connection", () => {
     const ids = { current: "aa".repeat(32) };
     const configured = new CantonPlatform("Mainnet", configWith("https://participant.test"), {
@@ -369,9 +357,12 @@ describe("pinned core package ids", () => {
     );
   });
 
-  it("knows Devnet (LocalNet) only, and takes an override", () => {
-    expect(pinnedCorePackageIds("Devnet")).toEqual([CORE_PACKAGE_ID]);
-    expect(() => pinnedCorePackageIds("Mainnet")).toThrow(/No wormhole-core package id/);
+  it("knows each network, and takes an override", () => {
+    for (const network of ["Mainnet", "Testnet", "Devnet"] as const)
+      expect(pinnedCorePackageIds(network)).toEqual([CORE_PACKAGE_ID]);
+    expect(() => pinnedCorePackageIds("Localnet" as Network)).toThrow(
+      /No wormhole-core package id/,
+    );
     expect(
       pinnedCorePackageIds("Mainnet", { current: "aa".repeat(32), retiring: "bb".repeat(32) }),
     ).toEqual(["aa".repeat(32), "bb".repeat(32)]);

@@ -1,6 +1,8 @@
 // JSON Ledger API v2 client for one participant. The acting or reading party is an argument of
 // each call, not state of the client.
+import { CantonAddress } from "./address.js";
 import type { DisclosureSource } from "./disclosure.js";
+import type { CantonInstrumentId } from "./types.js";
 import { parseCantonPartyId } from "./types.js";
 import { isDefiniteRefusalLedgerCode, isInactiveContractLedgerCode } from "./ledgerErrorCodes.js";
 import type { CantonWalletProvider } from "./wallet.js";
@@ -525,6 +527,11 @@ export interface CantonLedgerClientSharedOptions {
    * (CantonPlatformOptions.corePackageIds), for a network that has no entry in corePackageIds.
    */
   corePackageIds?: CorePackageIds;
+  /**
+   * The Canton Coin instrument ("<DSO party>/Amulet") for the native balance, for a network with
+   * no entry in cantonCoinInstruments, such as a LocalNet.
+   */
+  cantonCoinInstrument?: string;
 }
 
 /** A client of the participant's JSON Ledger API over HTTP */
@@ -796,6 +803,8 @@ export class CantonLedgerClient {
    * enumerable there, so a spread or Object.keys of the client does not read it.
    */
   declare readonly baseUrl: URL;
+  /** See CantonLedgerClientSharedOptions.cantonCoinInstrument */
+  readonly cantonCoinInstrument: CantonInstrumentId | undefined;
   private readonly transport: CantonLedgerTransport;
   private readonly bounds: HttpBounds;
   private readonly submitBounds: HttpBounds;
@@ -831,6 +840,10 @@ export class CantonLedgerClient {
       ? Object.freeze(options.readAs.map((party) => parseCantonPartyId(party)))
       : undefined;
     this.corePackageIds = options.corePackageIds;
+    this.cantonCoinInstrument =
+      options.cantonCoinInstrument === undefined
+        ? undefined
+        : new CantonAddress(options.cantonCoinInstrument).toInstrument();
     this.bounds = options.bounds ?? DEFAULT_HTTP_BOUNDS;
     this.submitBounds = {
       ...this.bounds,

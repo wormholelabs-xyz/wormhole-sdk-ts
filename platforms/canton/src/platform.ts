@@ -17,18 +17,24 @@ import {
   isNative,
   nativeChainIds,
   networkPlatformConfigs,
+  Wormhole,
 } from "@wormhole-foundation/sdk-connect";
 import { CantonAddress } from "./address.js";
 import { CantonChain } from "./chain.js";
 import type { CorePackageIds } from "./constants.js";
-import { DAML_DECIMAL_SCALE, coreDisclosureServiceUrls } from "./constants.js";
+import {
+  DAML_DECIMAL_SCALE,
+  cantonCoinInstruments,
+  coreDisclosureServiceUrls,
+} from "./constants.js";
 import type { DisclosureSource } from "./disclosure.js";
 import { GuardianDisclosureSource } from "./disclosure.js";
 import { readHoldings, unlockedBalance } from "./holdings.js";
 import type { FetchFunction, TokenProvider } from "./ledger.js";
-import { CantonLedgerClient, staticTokenProvider } from "./ledger.js";
+import { CantonLedgerClient, staticTokenProvider, transactionFormatFor } from "./ledger.js";
+import { parseCantonSignedTransaction } from "./signedTransaction.js";
 import type { CantonWalletProvider } from "./wallet.js";
-import type { CantonChains, CantonPlatformType } from "./types.js";
+import type { CantonChains, CantonInstrumentId, CantonPlatformType } from "./types.js";
 import { _platform } from "./types.js";
 
 /** Canton settings that the generic chain config has no field for */
@@ -88,10 +94,6 @@ function bearerToken(headers: Record<string, string> | undefined): string | unde
   const entry = Object.entries(headers).find(([name]) => name.toLowerCase() === "authorization");
   const match = entry ? /^Bearer\s+(.+)$/i.exec(entry[1]) : null;
   return match ? match[1] : undefined;
-}
-
-function notImplemented(method: string, missing: string): Error {
-  return new Error(`CantonPlatform.${method} is not implemented yet: it needs ${missing}`);
 }
 
 /**
@@ -193,19 +195,38 @@ export class CantonPlatform<N extends Network>
     return chainToPlatform(chain) === CantonPlatform._platform;
   }
 
+  /** Canton Coin. Its balance is the unlocked Amulet holdings (see getBalance). */
   static nativeTokenId<N extends Network, C extends CantonChains>(
     _network: N,
-    _chain: C,
+    chain: C,
   ): TokenId<C> {
-    throw notImplemented("nativeTokenId", "the Canton Coin instrument");
+    if (!CantonPlatform.isSupportedChain(chain))
+      throw new Error(`invalid chain for Canton: ${chain}`);
+    return Wormhole.tokenId(chain, "native");
   }
 
   static isNativeTokenId<N extends Network, C extends CantonChains>(
     _network: N,
-    _chain: C,
-    _tokenId: TokenId<C>,
+    chain: C,
+    tokenId: TokenId<C>,
   ): boolean {
-    throw notImplemented("isNativeTokenId", "the Canton Coin instrument");
+    return (
+      CantonPlatform.isSupportedChain(chain) && tokenId.chain === chain && isNative(tokenId.address)
+    );
+  }
+
+  /**
+   * The Canton Coin instrument of the connection (CantonLedgerClientSharedOptions
+   * cantonCoinInstrument), else of the network. Throws when there is neither.
+   */
+  static cantonCoinInstrument(network: Network, rpc: CantonLedgerClient): CantonInstrumentId {
+    if (rpc.cantonCoinInstrument) return rpc.cantonCoinInstrument;
+    const instrument = cantonCoinInstruments[network];
+    if (!instrument)
+      throw new Error(
+        `The native balance on Canton ${network} needs the Canton Coin instrument: set cantonCoinInstrument on the ledger client`,
+      );
+    return new CantonAddress(instrument).toInstrument();
   }
 
   /**
@@ -237,10 +258,12 @@ export class CantonPlatform<N extends Network>
     walletAddr: string,
     token: TokenAddress<C>,
   ): Promise<bigint | null> {
-    if (isNative(token))
-      throw notImplemented("getBalance of the native token", "the Canton Coin instrument");
-    const instrument = new CantonAddress(token.toString()).toInstrument();
     const owner = new CantonAddress(walletAddr).toParty();
+    if (isNative(token)) {
+      const cantonCoin = CantonPlatform.cantonCoinInstrument(network, rpc);
+      return unlockedBalance(await readHoldings(rpc, owner), cantonCoin, DAML_DECIMAL_SCALE);
+    }
+    const instrument = new CantonAddress(token.toString()).toInstrument();
     const tokenDecimals = await CantonPlatform.getDecimals(network, chain, rpc, token);
     const balance = unlockedBalance(await readHoldings(rpc, owner), instrument, DAML_DECIMAL_SCALE);
     return balance / 10n ** BigInt(DAML_DECIMAL_SCALE - tokenDecimals);
@@ -256,12 +279,29 @@ export class CantonPlatform<N extends Network>
     return rpc.ledgerEnd();
   }
 
+  /**
+   * Executes transactions that external parties prepared and signed (CantonSignedTransaction), in
+   * order, and returns their update ids. Every transaction is checked before the first is sent. A
+   * ledger error is rethrown as it is; isDefiniteLedgerRejection tells whether the command can
+   * still commit. Needs an HTTP ledger client.
+   */
   static async sendWait<C extends CantonChains>(
     _chain: C,
-    _rpc: CantonLedgerClient,
-    _stxns: SignedTx[],
+    rpc: CantonLedgerClient,
+    stxns: SignedTx[],
   ): Promise<TxHash[]> {
-    throw notImplemented("sendWait", "external-party execution");
+    const signedTransactions = stxns.map((stxn) => parseCantonSignedTransaction(stxn));
+    const updateIds: TxHash[] = [];
+    for (const signedTransaction of signedTransactions) {
+      const { partySignatures, ...request } = signedTransaction;
+      const transaction = await rpc.executeAndWaitForTransaction({
+        ...request,
+        partySignatures: { signatures: partySignatures },
+        transactionFormat: transactionFormatFor(partySignatures.map(({ party }) => party)),
+      });
+      updateIds.push(transaction.updateId);
+    }
+    return updateIds;
   }
 
   /** The network of a synchronizer id, physical or logical, through the native chain ids */
