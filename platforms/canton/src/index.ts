@@ -9,6 +9,8 @@ export * from "./blob.js";
 export * from "./lfValue.js";
 export * from "./anchor.js";
 export * from "./disclosure.js";
+export * from "./disclosureFallback.js";
+export * from "./replay.js";
 export * from "./holdings.js";
 export * from "./registry.js";
 export * from "./allocations.js";
