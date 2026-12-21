@@ -25,10 +25,17 @@ export interface DisclosedContract {
   payload?: unknown;
 }
 
+/** Role of a core contract that every command of the core protocol discloses */
+export type CoreContractRole = "CoreState" | "EmitterRegistry";
+
 /** A source of disclosed contracts, used by the core protocol and by NTT */
 export interface DisclosureSource {
   /** The current CoreState and EmitterRegistry */
   core(): Promise<DisclosedContract[]>;
+  /** The current contract of one core role, for a source that looks each up on its own */
+  coreContract?(role: CoreContractRole): Promise<DisclosedContract>;
+  /** The current ReplayRootRegistry, which ClaimReplayRoot needs */
+  replayRootRegistry?(): Promise<DisclosedContract>;
   /** The replay node of a consumer namespace that covers a VAA digest */
   replayNode?(consumer: string, namespace: string, digest: string): Promise<DisclosedContract>;
   /** The claimed-roots node of a consumer namespace */
@@ -218,7 +225,8 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
  * serve GuardianGovernanceReplayNodes only; an integrator trie's ReplayNode comes from another source.
  */
 export class GuardianDisclosureSource implements DisclosureSource {
-  private readonly baseUrl: string;
+  /** The base URL without a trailing slash */
+  readonly baseUrl: string;
   private readonly fetchFunction: FetchFunction | undefined;
 
   constructor(options: GuardianDisclosureSourceOptions) {
@@ -234,17 +242,14 @@ export class GuardianDisclosureSource implements DisclosureSource {
   /** The current CoreState and EmitterRegistry */
   async core(): Promise<DisclosedContract[]> {
     return Promise.all([
-      this.lookup(
-        GUARDIAN_DISCLOSURE_ROUTES.CoreState,
-        CORE_ROLES.CoreState,
-        CORE_TEMPLATES.CoreState,
-      ),
-      this.lookup(
-        GUARDIAN_DISCLOSURE_ROUTES.EmitterRegistry,
-        CORE_ROLES.EmitterRegistry,
-        CORE_TEMPLATES.EmitterRegistry,
-      ),
+      this.coreContract(CORE_ROLES.CoreState),
+      this.coreContract(CORE_ROLES.EmitterRegistry),
     ]);
+  }
+
+  /** The current contract of one core role, from its own route */
+  async coreContract(role: CoreContractRole): Promise<DisclosedContract> {
+    return this.lookup(GUARDIAN_DISCLOSURE_ROUTES[role], CORE_ROLES[role], CORE_TEMPLATES[role]);
   }
 
   /** The current ReplayRootRegistry, which ClaimReplayRoot needs */

@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
+import type { Network } from "@wormhole-foundation/sdk-connect";
 import { Wormhole, networkPlatformConfigs } from "@wormhole-foundation/sdk-connect";
 import { CantonAddress } from "../../src/address.js";
 import { CantonChain } from "../../src/chain.js";
 import { CORE_PACKAGE_ID, pinnedCorePackageIds, retiringCorePackage } from "../../src/constants.js";
-import { GuardianDisclosureSource, StaticDisclosureSource } from "../../src/disclosure.js";
+import { StaticDisclosureSource } from "../../src/disclosure.js";
+import { FallbackDisclosureSource } from "../../src/disclosureFallback.js";
 import { CantonLedgerClient } from "../../src/ledger.js";
 import { CantonPlatform, cantonPlatformWithOptions } from "../../src/platform.js";
 import { activeContractEntry, mockFetch, mockLedger } from "../mocks/ledger.js";
+import { mockWallet } from "../mocks/wallet.js";
 import { readMainPackageIdOfDar } from "../fixtures/damlArchive.js";
 
 // The built wormhole-core DAR, whose main package id CORE_PACKAGE_ID must equal. The DAR is not in
@@ -21,6 +24,15 @@ const cid = (n: number) => `00${n.toString(16).padStart(64, "0")}`;
 function configWith(rpc: string, httpHeaders?: Record<string, string>) {
   const base = networkPlatformConfigs("Devnet", "Canton");
   return { Canton: { ...base.Canton!, rpc, ...(httpHeaders ? { httpHeaders } : {}) } };
+}
+
+const GG = `guardianGovernance::1220${"aa".repeat(32)}`;
+
+function configWithCoreBridge(rpc: string, coreBridge: string | undefined = GG) {
+  const base = configWith(rpc);
+  return {
+    Canton: { ...base.Canton, contracts: { ...base.Canton.contracts, coreBridge } },
+  };
 }
 
 describe("CantonPlatform", () => {
@@ -56,6 +68,34 @@ describe("CantonPlatform", () => {
     expect(requests[0]!.headers["Authorization"]).toBe("Bearer abc");
   });
 
+  it("reads through the wallet provider instead of the rpc", async () => {
+    const { provider, requests } = mockWallet({ ledgerApi: [{ result: { offset: 7 } }] });
+    const { fetchFunction, requests: httpRequests } = mockFetch({});
+    const platform = new CantonPlatform("Mainnet", undefined, {
+      walletProvider: provider,
+      fetch: fetchFunction,
+      readAs: [OWNER],
+    });
+    const rpc = platform.getRpc("Canton");
+    expect(rpc.readAs).toEqual([OWNER]);
+    expect(await CantonPlatform.getLatestBlock(rpc)).toBe(7);
+    expect(requests).toEqual([
+      { method: "ledgerApi", params: { requestMethod: "get", resource: "/v2/state/ledger-end" } },
+    ]);
+    expect(httpRequests).toHaveLength(0);
+    expect(() => rpc.baseUrl).toThrow(/wallet-backed/);
+  });
+
+  it("refuses a wallet provider without readAs: protocol clients would read as any party", () => {
+    const { provider } = mockWallet({});
+    expect(() => new CantonPlatform("Mainnet", undefined, { walletProvider: provider })).toThrow(
+      /walletProvider needs readAs/,
+    );
+    const Bound = cantonPlatformWithOptions({ walletProvider: provider });
+    expect(() => new Bound("Mainnet")).toThrow(/walletProvider needs readAs/);
+    expect(() => new Bound("Mainnet", undefined, { readAs: [OWNER] })).not.toThrow();
+  });
+
   it("prefers the configured token provider", async () => {
     const { fetchFunction, requests } = mockFetch({
       "/v2/state/ledger-end": [{ json: { offset: 1 } }],
@@ -79,11 +119,57 @@ describe("CantonPlatform", () => {
     expect(() => new CantonPlatform("Devnet", configWith("https://p")).disclosureSource()).toThrow(
       /No Canton disclosure source is configured and Devnet has no core disclosure service URL/,
     );
-    const withUrl = new CantonPlatform("Devnet", configWith("https://p"), {
+    const withUrl = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
       coreDisclosureServiceUrl: "https://disclosure.test",
     });
-    expect(withUrl.disclosureSource()).toBeInstanceOf(GuardianDisclosureSource);
+    expect(withUrl.disclosureSource()).toBeInstanceOf(FallbackDisclosureSource);
     expect(withUrl.disclosureSource()).toBe(withUrl.disclosureSource());
+  });
+
+  it("builds a fall-through source over one URL or an ordered list of URLs", () => {
+    const single = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
+      coreDisclosureServiceUrl: "https://disclosure.test",
+    }).disclosureSource() as FallbackDisclosureSource;
+    expect(single.sourceNames).toEqual(["https://disclosure.test"]);
+    const listed = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
+      coreDisclosureServiceUrl: ["https://guardian.test", "https://recovery.test/canton"],
+    }).disclosureSource() as FallbackDisclosureSource;
+    expect(listed.sourceNames).toEqual(["https://guardian.test", "https://recovery.test/canton"]);
+    expect(() =>
+      new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
+        coreDisclosureServiceUrl: [],
+      }).disclosureSource(),
+    ).toThrow(/1 to 16 disclosure sources, got 0/);
+  });
+
+  it("fails closed without the guardianGovernance party for the URL source", () => {
+    const options = { coreDisclosureServiceUrl: "https://disclosure.test" };
+    expect(() =>
+      new CantonPlatform("Devnet", configWith("https://p"), options).disclosureSource(),
+    ).toThrow(
+      /No guardianGovernance party \(contracts.coreBridge\) is configured for Canton Devnet/,
+    );
+    expect(() =>
+      new CantonPlatform(
+        "Devnet",
+        configWithCoreBridge("https://p", "not a party"),
+        options,
+      ).disclosureSource(),
+    ).toThrow(/Invalid Canton party id/);
+    // Mainnet has a pinned wormhole-core package, so the URL source builds.
+    expect(() =>
+      new CantonPlatform("Mainnet", configWithCoreBridge("https://p"), options).disclosureSource(),
+    ).not.toThrow();
+    expect(() =>
+      new CantonPlatform("Devnet", configWith("https://p"), options).getRpc("Canton"),
+    ).toThrow(/No guardianGovernance party/);
+    // A configured source carries its own checks.
+    const source = new StaticDisclosureSource({ core: [] });
+    expect(
+      new CantonPlatform("Devnet", configWith("https://p"), {
+        disclosureSource: source,
+      }).disclosureSource(),
+    ).toBe(source);
   });
 
   it("hands a configured disclosure source to protocol clients through the connection", () => {
@@ -92,7 +178,7 @@ describe("CantonPlatform", () => {
       disclosureSource: source,
     });
     expect(configured.getRpc("Canton").disclosureSource).toBe(source);
-    const withUrl = new CantonPlatform("Devnet", configWith("https://p"), {
+    const withUrl = new CantonPlatform("Devnet", configWithCoreBridge("https://p"), {
       coreDisclosureServiceUrl: "https://disclosure.test",
     });
     expect(withUrl.getRpc("Canton").disclosureSource).toBe(withUrl.disclosureSource());
@@ -256,19 +342,6 @@ describe("CantonPlatform", () => {
     );
   });
 
-  it("throws a clear error for methods that are not implemented yet", async () => {
-    const { ledger } = mockLedger({});
-    expect(() => CantonPlatform.nativeTokenId("Devnet", "Canton")).toThrow(
-      "CantonPlatform.nativeTokenId is not implemented yet: it needs the Canton Coin instrument",
-    );
-    expect(() =>
-      CantonPlatform.isNativeTokenId("Devnet", "Canton", Wormhole.tokenId("Canton", "native")),
-    ).toThrow(/needs the Canton Coin instrument/);
-    await expect(CantonPlatform.sendWait("Canton", ledger, [])).rejects.toThrow(
-      /needs external-party execution/,
-    );
-  });
-
   it("hands the configured core package ids to protocol clients through the connection", () => {
     const ids = { current: "aa".repeat(32) };
     const configured = new CantonPlatform("Mainnet", configWith("https://participant.test"), {
@@ -340,9 +413,12 @@ describe("pinned core package ids", () => {
     );
   });
 
-  it("knows Devnet (LocalNet) only, and takes an override", () => {
-    expect(pinnedCorePackageIds("Devnet")).toEqual([CORE_PACKAGE_ID]);
-    expect(() => pinnedCorePackageIds("Mainnet")).toThrow(/No wormhole-core package id/);
+  it("knows each network, and takes an override", () => {
+    for (const network of ["Mainnet", "Testnet", "Devnet"] as const)
+      expect(pinnedCorePackageIds(network)).toEqual([CORE_PACKAGE_ID]);
+    expect(() => pinnedCorePackageIds("Localnet" as Network)).toThrow(
+      /No wormhole-core package id/,
+    );
     expect(
       pinnedCorePackageIds("Mainnet", { current: "aa".repeat(32), retiring: "bb".repeat(32) }),
     ).toEqual(["aa".repeat(32), "bb".repeat(32)]);

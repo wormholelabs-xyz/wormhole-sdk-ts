@@ -1,4 +1,5 @@
 import type { Network } from "@wormhole-foundation/sdk-connect";
+import { nativeChainIds } from "@wormhole-foundation/sdk-connect";
 
 /** Package name of the Wormhole core bridge Daml package */
 export const CORE_PACKAGE_NAME = "wormhole-core";
@@ -22,13 +23,32 @@ export interface CorePackageIds {
   retiringAcceptedBefore?: string | Date;
 }
 
-/**
- * Pinned wormhole-core packages per network. Testnet and Mainnet are added once the core is
- * deployed there; until then the caller passes them in its config.
- */
+/** Pinned wormhole-core packages per network; the same DAR on every network */
 export const corePackageIds: { readonly [N in Network]?: CorePackageIds } = {
+  Mainnet: { current: CORE_PACKAGE_ID },
+  Testnet: { current: CORE_PACKAGE_ID },
   Devnet: { current: CORE_PACKAGE_ID },
 };
+
+/**
+ * The Canton Coin instrument ("<DSO party>/Amulet") of each network, from the network's Scan
+ * `/v0/dso` answer. Each LocalNet has its own DSO party, so Devnet takes it from the ledger
+ * client option cantonCoinInstrument.
+ */
+export const cantonCoinInstruments: { readonly [N in Network]?: string } = {
+  Mainnet: "DSO::1220b1431ef217342db44d516bb9befde802be7d8899637d290895fa58880f19accc/Amulet",
+  Testnet: "DSO::1220f22a8b8f2d813c25b9a684dc4dd52b532a0174d8e73a13cdf2baabfff7518337/Amulet",
+};
+
+/** The logical id of the global synchronizer of a network. Throws for a network with none. */
+export function cantonGlobalSynchronizerId(network: Network): string {
+  const synchronizerId = nativeChainIds.networkChainToNativeChainId.get(network, "Canton") as
+    | string
+    | undefined;
+  if (synchronizerId === undefined)
+    throw new Error(`Canton ${network} has no global synchronizer id`);
+  return synchronizerId;
+}
 
 /** The pinned package ids of a network, current first. Throws if the network has none. */
 export function pinnedCorePackageIds(network: Network, override?: CorePackageIds): string[] {
@@ -110,6 +130,11 @@ export const SUBMIT_MAX_ATTEMPTS = 3;
  */
 export const SUBMIT_REBUILD_DELAY_MS = 1_000;
 /**
+ * Wait for the user to approve a wallet transaction. Above the 5 minutes that dapp-sdk and the
+ * wallet gateway wait, so the wallet answers first.
+ */
+export const WALLET_APPROVAL_TIMEOUT_MS = 6 * 60_000;
+/**
  * Holdings read for one party before the reader refuses. The participant applies a limit of its
  * own first: an active-contracts response has at most `http-list-max-elements-limit` elements
  * (default 200), so this bound is reached only on a participant with a raised limit.
@@ -127,15 +152,52 @@ export const CORE_REPLAY_NODE_TEMPLATE = "Wormhole.Core.Replay:ReplayNode";
 export const CORE_GUARDIAN_GOVERNANCE_REPLAY_NODE_TEMPLATE =
   "Wormhole.Core.Replay:GuardianGovernanceReplayNode";
 
+/** One core disclosure service URL, or an ordered list of them */
+export type CoreDisclosureServiceUrls = string | readonly string[];
+
 /**
- * Base URL of the guardians' core disclosure service (`guardiand canton-disclosure-service`) per
- * network. The service is public and the same for every user of a network, unlike the JSON
- * Ledger API, which is the user's own participant. A network is added once its service is live;
- * until then the caller passes a URL or a disclosure source of its own.
+ * Base URLs of the core disclosure services per network, in the order a client tries them: the
+ * guardians' services (`guardiand canton-disclosure-service`) first, then recovery sources that
+ * serve the same routes. The services are public and the same for every user of a network, unlike
+ * the JSON Ledger API, which is the user's own participant. A network is added once a service is
+ * live; until then the caller passes URLs or a disclosure source of its own.
  */
-export const coreDisclosureServiceUrls: { readonly [N in Network]?: string } = {};
+export const coreDisclosureServiceUrls: { readonly [N in Network]?: readonly string[] } = {};
+
+/** The ordered URL list of a single URL or a list */
+export function coreDisclosureServiceUrlList(urls: CoreDisclosureServiceUrls): readonly string[] {
+  return typeof urls === "string" ? [urls] : urls;
+}
+
+/** Disclosure sources one FallbackDisclosureSource tries, at most */
+export const DISCLOSURE_SOURCES_MAX = 16;
+/** Entries a disclosure source may return for the core contracts before the client refuses */
+export const CORE_DISCLOSURE_ENTRIES_MAX = 16;
 
 /** Timeout of a request to a disclosure service */
 export const DISCLOSURE_REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * Total time of one FallbackDisclosureSource lookup over all its sources: three full per-source
+ * timeouts, below LEDGER_SUBMIT_TIMEOUT_MS. A caller with a shorter deadline passes totalDeadlineMs.
+ */
+export const DISCLOSURE_TOTAL_DEADLINE_MS = 3 * DISCLOSURE_REQUEST_TIMEOUT_MS;
 /** Size cap of a disclosure service response; one entry is one created event blob */
 export const DISCLOSURE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Timeout of a request to a token registry's off-ledger API */
+export const REGISTRY_REQUEST_TIMEOUT_MS = 15_000;
+/** Size cap of a token registry response; one disclosed contract is one created event blob */
+export const REGISTRY_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+/** Disclosed contracts one registry choice context may hold before the client refuses */
+export const REGISTRY_DISCLOSED_CONTRACTS_MAX = 32;
+
+/** CIP-0056 AllocationFactory interface, by package-name reference */
+export const ALLOCATION_FACTORY_INTERFACE_ID =
+  "#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationFactory";
+/** CIP-0056 Allocation interface, by package-name reference */
+export const ALLOCATION_INTERFACE_ID =
+  "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation";
+/** "<module>:<entity>" of the CIP-0056 Allocation interface */
+export const ALLOCATION_INTERFACE_MODULE_AND_ENTITY = "Splice.Api.Token.AllocationV1:Allocation";
+/** Allocations read for one party before the reader refuses */
+export const ALLOCATIONS_MAX = 1000;

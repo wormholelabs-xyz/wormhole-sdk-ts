@@ -65,7 +65,7 @@ const chainNetworkNativeChainIdEntries = [
       ["Robinhood",   4663n],
       ["Hydration",   222222n],
       ["Elysium",     99901n],
-      // ["Canton", ...]: the global synchronizer id, once the network is deployed
+      ["Canton",      "global-domain::1220b1431ef217342db44d516bb9befde802be7d8899637d290895fa58880f19accc"], // global synchronizer
       ["Btc",         "bitcoin-mainnet"]
     ],
   ],
@@ -130,6 +130,7 @@ const chainNetworkNativeChainIdEntries = [
       ["Nexus",           3945n],
       ["Arc",             5042002n],
       ["Robinhood",       46630n],
+      ["Canton",          "global-domain::1220f22a8b8f2d813c25b9a684dc4dd52b532a0174d8e73a13cdf2baabfff7518337"], // global synchronizer
     ],
   ],
   [

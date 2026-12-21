@@ -17,18 +17,29 @@ import {
   isNative,
   nativeChainIds,
   networkPlatformConfigs,
+  Wormhole,
 } from "@wormhole-foundation/sdk-connect";
 import { CantonAddress } from "./address.js";
 import { CantonChain } from "./chain.js";
-import type { CorePackageIds } from "./constants.js";
-import { DAML_DECIMAL_SCALE, coreDisclosureServiceUrls } from "./constants.js";
+import type { DisclosureAnchor } from "./anchor.js";
+import { BlobEnvelopeAnchor } from "./anchor.js";
+import type { CoreDisclosureServiceUrls, CorePackageIds } from "./constants.js";
+import {
+  DAML_DECIMAL_SCALE,
+  cantonCoinInstruments,
+  coreDisclosureServiceUrls,
+  pinnedCorePackageIds,
+} from "./constants.js";
 import type { DisclosureSource } from "./disclosure.js";
-import { GuardianDisclosureSource } from "./disclosure.js";
+import type { FallbackDisclosureSource } from "./disclosureFallback.js";
+import { fallbackDisclosureSourceFromUrls } from "./disclosureFallback.js";
 import { readHoldings, unlockedBalance } from "./holdings.js";
 import type { FetchFunction, TokenProvider } from "./ledger.js";
-import { CantonLedgerClient, staticTokenProvider } from "./ledger.js";
-import type { CantonChains, CantonPlatformType } from "./types.js";
-import { _platform } from "./types.js";
+import { CantonLedgerClient, staticTokenProvider, transactionFormatFor } from "./ledger.js";
+import { parseCantonSignedTransaction } from "./signedTransaction.js";
+import type { CantonWalletProvider } from "./wallet.js";
+import type { CantonChains, CantonInstrumentId, CantonPlatformType } from "./types.js";
+import { _platform, parseCantonPartyId } from "./types.js";
 
 /** Canton settings that the generic chain config has no field for */
 export interface CantonPlatformOptions {
@@ -42,8 +53,11 @@ export interface CantonPlatformOptions {
    * guardians' core disclosure service of the network.
    */
   disclosureSource?: DisclosureSource;
-  /** Base URL of the core disclosure service, for a network that has no entry in coreDisclosureServiceUrls */
-  coreDisclosureServiceUrl?: string;
+  /**
+   * Base URL of the core disclosure service, or 1 to 16 URLs in the order they are tried, for a
+   * network that has no entry in coreDisclosureServiceUrls
+   */
+  coreDisclosureServiceUrl?: CoreDisclosureServiceUrls;
   /**
    * Token decimals of instruments ("<admin>/<id>") with fewer than 10 decimals, such as an NTT
    * token (its manager's tokenDecimals). getDecimals and getBalance use them.
@@ -67,7 +81,16 @@ export interface CantonPlatformOptions {
    * token is sent to it. Default: true on Devnet, false on Testnet and Mainnet.
    */
   allowInsecureHttp?: boolean;
+  /** Fetch for the JSON Ledger API and the disclosure service */
   fetch?: FetchFunction;
+  /**
+   * Read the ledger through this CIP-0103 wallet instead of the chain's rpc. getRpc then builds
+   * a read-only client through the wallet's ledgerApi (see WalletLedgerClientOptions), so the
+   * routes and protocol clients read as the wallet's user; the chain's rpc, tokenProvider,
+   * allowInsecureHttp and fetch are not used for the ledger. Set readAs to the wallet's party.
+   * Submit through a CantonWalletSigner (connectCantonWallet).
+   */
+  walletProvider?: CantonWalletProvider;
 }
 
 // A physical synchronizer id ends with "::<protocol>-<serial>"; the Ledger API takes the logical id.
@@ -78,10 +101,6 @@ function bearerToken(headers: Record<string, string> | undefined): string | unde
   const entry = Object.entries(headers).find(([name]) => name.toLowerCase() === "authorization");
   const match = entry ? /^Bearer\s+(.+)$/i.exec(entry[1]) : null;
   return match ? match[1] : undefined;
-}
-
-function notImplemented(method: string, missing: string): Error {
-  return new Error(`CantonPlatform.${method} is not implemented yet: it needs ${missing}`);
 }
 
 /**
@@ -95,7 +114,7 @@ export class CantonPlatform<N extends Network>
   static _platform = _platform;
 
   readonly options: CantonPlatformOptions;
-  private guardianDisclosureSource: GuardianDisclosureSource | undefined;
+  private urlDisclosureSource: FallbackDisclosureSource | undefined;
 
   constructor(
     network: N,
@@ -103,50 +122,89 @@ export class CantonPlatform<N extends Network>
     options: CantonPlatformOptions = {},
   ) {
     super(network, config ?? networkPlatformConfigs(network, CantonPlatform._platform));
+    if (options.walletProvider !== undefined && options.readAs === undefined)
+      throw new Error(
+        "CantonPlatformOptions.walletProvider needs readAs (the wallet's party): protocol clients would otherwise read as any party, which a wallet refuses",
+      );
     this.options = options;
   }
 
   /**
-   * The disclosure source: the configured one, or the guardians' core disclosure service at the
-   * static URL of the network. Throws when there is neither.
+   * The disclosure source: the configured one, or a fall-through source over the configured or
+   * static URLs of the network, which runs the anchor checks on each answer. Throws when there is
+   * neither, or when the anchor checks have no guardianGovernance party (contracts.coreBridge) or
+   * no pinned package id.
    */
   disclosureSource(): DisclosureSource {
     if (this.options.disclosureSource) return this.options.disclosureSource;
-    if (!this.guardianDisclosureSource) {
-      const baseUrl =
-        this.options.coreDisclosureServiceUrl ?? coreDisclosureServiceUrls[this.network];
-      if (!baseUrl)
+    if (!this.urlDisclosureSource) {
+      const urls = this.options.coreDisclosureServiceUrl ?? coreDisclosureServiceUrls[this.network];
+      if (!urls)
         throw new Error(
           `No Canton disclosure source is configured and ${this.network} has no core disclosure service URL`,
         );
-      this.guardianDisclosureSource = new GuardianDisclosureSource({
-        baseUrl,
+      this.urlDisclosureSource = fallbackDisclosureSourceFromUrls({
+        urls,
+        anchor: this.disclosureAnchor(),
         ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
       });
     }
-    return this.guardianDisclosureSource;
+    return this.urlDisclosureSource;
+  }
+
+  /** The anchor of the URL source: the configured guardianGovernance and the pinned package ids */
+  private disclosureAnchor(): DisclosureAnchor {
+    const cantonChains = Object.entries(this.config).filter(
+      ([chain, chainConfig]) => !!chainConfig && CantonPlatform.isSupportedChain(chain as Chain),
+    );
+    if (cantonChains.length !== 1)
+      throw new Error(
+        `The disclosure source needs exactly one configured Canton chain, found ${cantonChains.length}`,
+      );
+    const coreBridge = cantonChains[0]![1]!.contracts.coreBridge;
+    if (!coreBridge)
+      throw new Error(
+        `No guardianGovernance party (contracts.coreBridge) is configured for Canton ${this.network}; the disclosure source checks every answer against it`,
+      );
+    return {
+      policy: {
+        guardianGovernance: parseCantonPartyId(coreBridge),
+        packageIds: pinnedCorePackageIds(this.network, this.options.corePackageIds),
+      },
+      strategy: new BlobEnvelopeAnchor(),
+    };
   }
 
   override getRpc<C extends CantonChains>(chain: C): CantonLedgerClient {
-    const chainConfig = this.config[chain];
-    if (!chainConfig?.rpc)
-      throw new Error(
-        `No JSON Ledger API URL is configured for ${chain}; there is no default, set the chain's rpc`,
-      );
-    const token = bearerToken(chainConfig.httpHeaders);
     // A configured source travels with the connection, so protocol clients built from it
     // (chain.getWormholeCore()) use it. Without one they use the network's disclosure service.
     const configuredSource =
       this.options.disclosureSource !== undefined ||
       this.options.coreDisclosureServiceUrl !== undefined;
-    return new CantonLedgerClient({
-      baseUrl: chainConfig.rpc,
+    const sharedOptions = {
       ...(configuredSource ? { disclosureSource: this.disclosureSource() } : {}),
       ...(this.options.instrumentDecimals
         ? { instrumentDecimals: this.options.instrumentDecimals }
         : {}),
       ...(this.options.readAs ? { readAs: this.options.readAs } : {}),
       ...(this.options.corePackageIds ? { corePackageIds: this.options.corePackageIds } : {}),
+    };
+    if (this.options.walletProvider)
+      return new CantonLedgerClient({
+        ...sharedOptions,
+        walletProvider: this.options.walletProvider,
+        // The constructor refuses a walletProvider without readAs.
+        readAs: this.options.readAs!,
+      });
+    const chainConfig = this.config[chain];
+    if (!chainConfig?.rpc)
+      throw new Error(
+        `No JSON Ledger API URL is configured for ${chain}; there is no default, set the chain's rpc`,
+      );
+    const token = bearerToken(chainConfig.httpHeaders);
+    return new CantonLedgerClient({
+      baseUrl: chainConfig.rpc,
+      ...sharedOptions,
       allowInsecureHttp: this.options.allowInsecureHttp ?? this.network === "Devnet",
       ...(this.options.tokenProvider
         ? { tokenProvider: this.options.tokenProvider }
@@ -169,19 +227,38 @@ export class CantonPlatform<N extends Network>
     return chainToPlatform(chain) === CantonPlatform._platform;
   }
 
+  /** Canton Coin. Its balance is the unlocked Amulet holdings (see getBalance). */
   static nativeTokenId<N extends Network, C extends CantonChains>(
     _network: N,
-    _chain: C,
+    chain: C,
   ): TokenId<C> {
-    throw notImplemented("nativeTokenId", "the Canton Coin instrument");
+    if (!CantonPlatform.isSupportedChain(chain))
+      throw new Error(`invalid chain for Canton: ${chain}`);
+    return Wormhole.tokenId(chain, "native");
   }
 
   static isNativeTokenId<N extends Network, C extends CantonChains>(
     _network: N,
-    _chain: C,
-    _tokenId: TokenId<C>,
+    chain: C,
+    tokenId: TokenId<C>,
   ): boolean {
-    throw notImplemented("isNativeTokenId", "the Canton Coin instrument");
+    return (
+      CantonPlatform.isSupportedChain(chain) && tokenId.chain === chain && isNative(tokenId.address)
+    );
+  }
+
+  /**
+   * The Canton Coin instrument of the connection (CantonLedgerClientSharedOptions
+   * cantonCoinInstrument), else of the network. Throws when there is neither.
+   */
+  static cantonCoinInstrument(network: Network, rpc: CantonLedgerClient): CantonInstrumentId {
+    if (rpc.cantonCoinInstrument) return rpc.cantonCoinInstrument;
+    const instrument = cantonCoinInstruments[network];
+    if (!instrument)
+      throw new Error(
+        `The native balance on Canton ${network} needs the Canton Coin instrument: set cantonCoinInstrument on the ledger client`,
+      );
+    return new CantonAddress(instrument).toInstrument();
   }
 
   /**
@@ -213,10 +290,12 @@ export class CantonPlatform<N extends Network>
     walletAddr: string,
     token: TokenAddress<C>,
   ): Promise<bigint | null> {
-    if (isNative(token))
-      throw notImplemented("getBalance of the native token", "the Canton Coin instrument");
-    const instrument = new CantonAddress(token.toString()).toInstrument();
     const owner = new CantonAddress(walletAddr).toParty();
+    if (isNative(token)) {
+      const cantonCoin = CantonPlatform.cantonCoinInstrument(network, rpc);
+      return unlockedBalance(await readHoldings(rpc, owner), cantonCoin, DAML_DECIMAL_SCALE);
+    }
+    const instrument = new CantonAddress(token.toString()).toInstrument();
     const tokenDecimals = await CantonPlatform.getDecimals(network, chain, rpc, token);
     const balance = unlockedBalance(await readHoldings(rpc, owner), instrument, DAML_DECIMAL_SCALE);
     return balance / 10n ** BigInt(DAML_DECIMAL_SCALE - tokenDecimals);
@@ -232,12 +311,29 @@ export class CantonPlatform<N extends Network>
     return rpc.ledgerEnd();
   }
 
+  /**
+   * Executes transactions that external parties prepared and signed (CantonSignedTransaction), in
+   * order, and returns their update ids. Every transaction is checked before the first is sent. A
+   * ledger error is rethrown as it is; isDefiniteLedgerRejection tells whether the command can
+   * still commit. Needs an HTTP ledger client.
+   */
   static async sendWait<C extends CantonChains>(
     _chain: C,
-    _rpc: CantonLedgerClient,
-    _stxns: SignedTx[],
+    rpc: CantonLedgerClient,
+    stxns: SignedTx[],
   ): Promise<TxHash[]> {
-    throw notImplemented("sendWait", "external-party execution");
+    const signedTransactions = stxns.map((stxn) => parseCantonSignedTransaction(stxn));
+    const updateIds: TxHash[] = [];
+    for (const signedTransaction of signedTransactions) {
+      const { partySignatures, ...request } = signedTransaction;
+      const transaction = await rpc.executeAndWaitForTransaction({
+        ...request,
+        partySignatures: { signatures: partySignatures },
+        transactionFormat: transactionFormatFor(partySignatures.map(({ party }) => party)),
+      });
+      updateIds.push(transaction.updateId);
+    }
+    return updateIds;
   }
 
   /** The network of a synchronizer id, physical or logical, through the native chain ids */

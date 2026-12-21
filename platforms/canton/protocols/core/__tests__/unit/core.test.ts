@@ -15,13 +15,16 @@ import {
   CantonLedgerClient,
   CantonLocalSigner,
   CantonPlatform,
+  FallbackDisclosureSource,
   StaticDisclosureSource,
+  coreDisclosureServiceUrls,
   emitterAddress,
 } from "@wormhole-foundation/sdk-canton";
 import type { CantonFeeAllocation } from "../../src/coreContracts.js";
 import { ExtraArgs } from "../../src/coreContracts.js";
 import type { CantonWormholeCoreOptions } from "../../src/core.js";
 import { CantonWormholeCore } from "../../src/core.js";
+import { extractPublishedMessages } from "../../src/messages.js";
 // Registers the protocol, for the test that goes through a Wormhole instance.
 import "../../src/index.js";
 import type { MockReply } from "../../../../__tests__/mocks/ledger.js";
@@ -134,8 +137,12 @@ describe("construction", () => {
       /Invalid Canton party id/,
     );
     expect(
-      () => new CantonWormholeCore("Mainnet", "Canton", ledger, { coreBridge: SANDBOX_GG }),
-    ).toThrow(/No wormhole-core package id is known for Canton Mainnet/);
+      new CantonWormholeCore("Mainnet", "Canton", ledger, { coreBridge: SANDBOX_GG }).packageIds,
+    ).toEqual([CORE_PACKAGE_ID]);
+    expect(
+      () =>
+        new CantonWormholeCore("Localnet" as Network, "Canton", ledger, { coreBridge: SANDBOX_GG }),
+    ).toThrow(/No wormhole-core package id is known for Canton Localnet/);
     const core = new CantonWormholeCore("Devnet", "Canton", ledger, { coreBridge: SANDBOX_GG });
     expect(core.packageIds).toEqual([CORE_PACKAGE_ID]);
   });
@@ -227,15 +234,55 @@ describe("construction", () => {
       }).disclosureSource(),
     ).toThrow(/Devnet has no core disclosure service URL/);
   });
+
+  it("builds a fall-through source over the network's ordered service URLs", async () => {
+    const urls = coreDisclosureServiceUrls as { Devnet?: readonly string[] };
+    urls.Devnet = ["https://guardian.test", "https://recovery.test/canton"];
+    const globalFetch = globalThis.fetch;
+    try {
+      const { fetchFunction, requests } = mockFetch({
+        "/v1/core-state": [{ status: 503, json: { error: "index not ready" } }],
+        "/canton/v1/core-state": [
+          {
+            json: {
+              templateId: SANDBOX_CORE_STATE.templateId,
+              contractId: SANDBOX_CORE_STATE.contractId,
+              createdEventBlob: SANDBOX_CORE_STATE.createdEventBlob,
+              synchronizerId: SANDBOX_CORE_STATE.synchronizerId,
+            },
+          },
+        ],
+      });
+      // The default source uses the global fetch.
+      globalThis.fetch = ((url: string, init: RequestInit) =>
+        fetchFunction(url, init)) as typeof globalThis.fetch;
+      const bare = new CantonLedgerClient({ baseUrl: "https://participant.test" });
+      const core = new CantonWormholeCore("Devnet", "Canton", bare, { coreBridge: SANDBOX_GG });
+      const source = core.disclosureSource();
+      expect(source).toBeInstanceOf(FallbackDisclosureSource);
+      expect((source as FallbackDisclosureSource).sourceNames).toEqual(urls.Devnet);
+      expect(await core.getMessageFee()).toBe(0n);
+      expect(requests.map((request) => request.url)).toEqual([
+        "https://guardian.test/v1/core-state",
+        "https://recovery.test/canton/v1/core-state",
+      ]);
+    } finally {
+      globalThis.fetch = globalFetch;
+      delete urls.Devnet;
+    }
+  });
 });
 
 describe("pinned package ids of the connection", () => {
   it("uses the ids of the connection where the network has none, as fromRpc needs", async () => {
     const contracts = { coreBridge: SANDBOX_GG };
     const bare = new CantonLedgerClient({ baseUrl: "https://participant.test" });
-    expect(() => new CantonWormholeCore("Mainnet", "Canton", bare, contracts)).toThrow(
-      /No wormhole-core package id is known for Canton Mainnet/,
+    expect(() => new CantonWormholeCore("Localnet" as Network, "Canton", bare, contracts)).toThrow(
+      /No wormhole-core package id is known for Canton Localnet/,
     );
+    expect(new CantonWormholeCore("Mainnet", "Canton", bare, contracts).packageIds).toEqual([
+      CORE_PACKAGE_ID,
+    ]);
     const deadline = "2026-12-08T00:00:00Z";
     const connection = new CantonLedgerClient({
       baseUrl: "https://participant.test",
@@ -454,7 +501,7 @@ describe("publishMessage", () => {
     ).rejects.toThrow(/has no Emitter with id 9; its emitter ids: 2, 5/);
   });
 
-  it("refuses a fee above zero", async () => {
+  it("refuses a served payload whose fee terms are not those of the blob", async () => {
     const entry = coreState();
     (entry.payload as any).messageFee = "5";
     await expect(
@@ -466,7 +513,9 @@ describe("publishMessage", () => {
           0,
         ),
       ),
-    ).rejects.toThrow(/The message fee is 5 .* only a zero fee$/);
+    ).rejects.toThrow(
+      /served CoreState payload states other fee terms than the created event blob/,
+    );
   });
 
   it("refuses an emitter on another synchronizer than the CoreState", async () => {
@@ -610,7 +659,7 @@ describe("registerEmitter", () => {
     const { core, requests } = setup({}, [], { disclosureSource: countingSource });
     await expect(collect(core.registerEmitter(SANDBOX_GG, FEE_ALLOCATION))).rejects.toThrow(
       new RegExp(
-        `^The requester ${SANDBOX_GG} is guardianGovernance; guardianGovernance cannot register an Emitter$`,
+        `^The requester ${SANDBOX_GG} is guardianGovernance; this client pays the registration fee as the requester, and the core refuses guardianGovernance as a fee payer$`,
       ),
     );
     expect(disclosureReads).toBe(0);
@@ -722,7 +771,7 @@ describe("retireEmitter", () => {
     const { core, requests } = setup();
     await expect(collect(core.retireEmitter(SANDBOX_GG, 0))).rejects.toThrow(
       new RegExp(
-        `^The owner ${SANDBOX_GG} is guardianGovernance; guardianGovernance cannot retire an Emitter$`,
+        `^The owner ${SANDBOX_GG} is guardianGovernance; this client does not retire an Emitter of guardianGovernance$`,
       ),
     );
     expect(requests).toHaveLength(0);
@@ -902,6 +951,60 @@ describe("parseTransaction and parseMessages", () => {
     await expect(
       setup(replyWith(nonConsuming)).core.parseTransaction(UPDATE_ID, SANDBOX_PUBLISHER),
     ).rejects.toThrow(/is not a consuming exercise/);
+  });
+
+  it("checks the CreatedEvent of an Emitter that the same transaction created, as the watcher does", () => {
+    // The recorded publish creates the successor Emitter; a second publish consumes it.
+    const eventsWith = (alter: (created: any, second: any) => unknown[] | void) => {
+      const events = update().update.Transaction.value.events;
+      const created = events.find((event: any) => event.CreatedEvent).CreatedEvent;
+      const second = clone(events[0].ExercisedEvent);
+      second.nodeId = 7;
+      second.contractId = created.contractId;
+      second.exerciseResult._2.sequence = "1";
+      const extra = alter(created, second) ?? [];
+      return [...events, { ExercisedEvent: second }, ...extra];
+    };
+    const filter = { guardianGovernance: SANDBOX_GG, packageIds: [OTHER_PACKAGE, CORE_PACKAGE_ID] };
+    const extract = (alter: (created: any, second: any) => unknown[] | void = () => {}) =>
+      extractPublishedMessages(eventsWith(alter), filter);
+
+    const both = extract();
+    expect(both.messages.map((message) => message.sequence)).toEqual([0n, 1n]);
+    expect(both.dropped).toEqual([]);
+
+    // Created under one pinned package, published under the other: no pin covers the message.
+    const crossPackage = extract((created) => {
+      created.templateId = created.templateId.replace(CORE_PACKAGE_ID, OTHER_PACKAGE);
+    });
+    expect(crossPackage.messages.map((message) => message.sequence)).toEqual([0n]);
+    expect(crossPackage.dropped).toEqual([
+      expect.stringMatching(
+        /node 7 publishes on an Emitter of this transaction: the transaction creates the Emitter under package abab.*, and package 1c9e2ffa.* executes the publish/,
+      ),
+    ]);
+
+    const notSigned = extract((created) => {
+      created.signatories = [SANDBOX_PUBLISHER];
+    });
+    expect(notSigned.messages).toHaveLength(1);
+    expect(notSigned.dropped).toEqual([
+      expect.stringMatching(/node 7 .*guardianGovernance gg-.* is not a signatory of the Emitter/),
+    ]);
+
+    const otherTemplate = extract((created) => {
+      created.templateId = `${CORE_PACKAGE_ID}:Wormhole.Core.State:EmitterRegistry`;
+    });
+    expect(otherTemplate.messages).toHaveLength(1);
+    expect(otherTemplate.dropped).toEqual([
+      expect.stringMatching(/creates the contract as Wormhole.Core.State:EmitterRegistry/),
+    ]);
+
+    const createdTwice = extract((created) => [{ CreatedEvent: clone(created) }]);
+    expect(createdTwice.messages).toHaveLength(1);
+    expect(createdTwice.dropped).toEqual([
+      expect.stringMatching(/creates its contract id more than once/),
+    ]);
   });
 
   it("counts a publish of the retiring package only before its deadline", async () => {

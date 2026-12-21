@@ -1,7 +1,12 @@
 // JSON Ledger API v2 client for one participant. The acting or reading party is an argument of
 // each call, not state of the client.
+import { CantonAddress } from "./address.js";
 import type { DisclosureSource } from "./disclosure.js";
+import type { CantonInstrumentId } from "./types.js";
 import { parseCantonPartyId } from "./types.js";
+import { isDefiniteRefusalLedgerCode, isInactiveContractLedgerCode } from "./ledgerErrorCodes.js";
+import type { CantonWalletProvider } from "./wallet.js";
+import { CantonWalletRequestError, requestFromWallet } from "./wallet.js";
 import type { CorePackageIds } from "./constants.js";
 import {
   DAML_DECIMAL_SCALE,
@@ -232,8 +237,9 @@ export class CantonLedgerError extends Error {
     readonly status: number,
     readonly body: string,
     json: unknown,
+    options?: ErrorOptions,
   ) {
-    super(`${method} ${path} failed with HTTP ${status}: ${errorBodyExcerpt(body)}`);
+    super(`${method} ${path} failed with HTTP ${status}: ${errorBodyExcerpt(body)}`, options);
     this.name = "CantonLedgerError";
     const code = (json as { code?: unknown } | undefined)?.code;
     this.code = typeof code === "string" ? code : undefined;
@@ -260,11 +266,6 @@ export class CantonTokenProviderError extends Error {
   }
 }
 
-const INACTIVE_CONTRACT_CODES = new Set([
-  "CONTRACT_NOT_FOUND",
-  "LOCAL_VERDICT_INACTIVE_CONTRACTS",
-  "LOCAL_VERDICT_LOCKED_CONTRACTS",
-]);
 const INACTIVE_CONTRACT_PATTERN =
   /INACTIVE_CONTRACTS|LOCKED_CONTRACTS|CONTRACT_NOT_FOUND|contract not active/i;
 
@@ -275,29 +276,11 @@ const INACTIVE_CONTRACT_PATTERN =
  */
 export function isInactiveContractError(err: unknown): boolean {
   if (err instanceof CantonLedgerError) {
-    if (err.code !== undefined && INACTIVE_CONTRACT_CODES.has(err.code)) return true;
+    if (err.code !== undefined && isInactiveContractLedgerCode(err.code)) return true;
     return INACTIVE_CONTRACT_PATTERN.test(err.body);
   }
   return err instanceof Error && INACTIVE_CONTRACT_PATTERN.test(err.message);
 }
-
-/**
- * Ledger error codes that refuse a submission for good: interpretation, authorization and request
- * validation failures, and contracts that are archived or locked. Any other code, such as
- * SUBMISSION_ALREADY_IN_FLIGHT or a code added later, leaves the result unknown. DUPLICATE_COMMAND
- * is not a refusal for good either: see isDuplicateCommandError.
- */
-const DEFINITE_REFUSAL_LEDGER_CODES: ReadonlySet<string> = new Set([
-  "DAML_FAILURE",
-  "DAML_AUTHORIZATION_ERROR",
-  "CONTRACT_NOT_FOUND",
-  "LOCAL_VERDICT_INACTIVE_CONTRACTS",
-  "LOCAL_VERDICT_LOCKED_CONTRACTS",
-  "INVALID_ARGUMENT",
-  "INVALID_FIELD",
-  "MISSING_FIELD",
-  "PERMISSION_DENIED",
-]);
 
 /**
  * True when the answer to a submission is a definite refusal, so the command did not and will not
@@ -317,7 +300,7 @@ export function isDefiniteLedgerRejection(err: unknown): boolean {
     err.status !== 408 &&
     err.status !== 429 &&
     err.code !== undefined &&
-    DEFINITE_REFUSAL_LEDGER_CODES.has(err.code)
+    isDefiniteRefusalLedgerCode(err.code)
   );
 }
 
@@ -514,18 +497,8 @@ export function parseActiveContracts(response: unknown): ActiveContract[] {
   return contracts;
 }
 
-export interface CantonLedgerClientOptions {
-  /** Base URL of the participant's JSON Ledger API */
-  baseUrl: string | URL;
-  /** Bearer token source; no Authorization header is sent without one */
-  tokenProvider?: TokenProvider;
-  /**
-   * Accept a plain http base URL on a host that is not loopback while a token provider is set.
-   * The bearer token is then sent unencrypted; only for a local network or a devnet without TLS.
-   * CantonPlatform sets it for Devnet.
-   */
-  allowInsecureHttp?: boolean;
-  fetch?: FetchFunction;
+/** Client fields that do not depend on the transport */
+export interface CantonLedgerClientSharedOptions {
   /** Bounds of read requests */
   bounds?: HttpBounds;
   /** Timeout of submit-and-wait and execute-and-wait requests */
@@ -554,34 +527,62 @@ export interface CantonLedgerClientOptions {
    * (CantonPlatformOptions.corePackageIds), for a network that has no entry in corePackageIds.
    */
   corePackageIds?: CorePackageIds;
+  /**
+   * The Canton Coin instrument ("<DSO party>/Amulet") for the native balance, for a network with
+   * no entry in cantonCoinInstruments, such as a LocalNet.
+   */
+  cantonCoinInstrument?: string;
 }
 
-/** Checks a token decimals value: an integer from 0 to the 10 decimals of a Daml Decimal */
-export function checkInstrumentDecimals(decimals: number, what: string): number {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > DAML_DECIMAL_SCALE)
-    throw new Error(
-      `${what}: token decimals must be an integer from 0 to ${DAML_DECIMAL_SCALE}, got ${decimals}`,
-    );
-  return decimals;
+/** A client of the participant's JSON Ledger API over HTTP */
+export interface HttpLedgerClientOptions extends CantonLedgerClientSharedOptions {
+  /** Base URL of the participant's JSON Ledger API */
+  baseUrl: string | URL;
+  /** Bearer token source; no Authorization header is sent without one */
+  tokenProvider?: TokenProvider;
+  /**
+   * Accept a plain http base URL on a host that is not loopback while a token provider is set.
+   * The bearer token is then sent unencrypted; only for a local network or a devnet without TLS.
+   * CantonPlatform sets it for Devnet.
+   */
+  allowInsecureHttp?: boolean;
+  fetch?: FetchFunction;
+  walletProvider?: never;
 }
 
-/** JSON Ledger API v2 client */
-export class CantonLedgerClient {
+/**
+ * A read-only client through the ledgerApi method of a CIP-0103 wallet, as the wallet's party.
+ * It allows the routes in WALLET_LEDGER_READ_ROUTES only.
+ */
+export interface WalletLedgerClientOptions extends CantonLedgerClientSharedOptions {
+  walletProvider: CantonWalletProvider;
+  /** The wallet's party: a wallet reads as its own party only, never as any party */
+  readAs: readonly string[];
+  baseUrl?: never;
+  tokenProvider?: never;
+  allowInsecureHttp?: never;
+  fetch?: never;
+}
+
+export type CantonLedgerClientOptions = HttpLedgerClientOptions | WalletLedgerClientOptions;
+
+/** Sends one JSON Ledger API request and returns the JSON of a successful answer */
+export interface CantonLedgerTransport {
+  send(
+    method: "GET" | "POST",
+    ledgerPath: string,
+    body: unknown,
+    bounds: HttpBounds,
+  ): Promise<unknown>;
+}
+
+/** The JSON Ledger API over HTTP; after a 401, one retry with a refreshed token */
+export class HttpLedgerTransport implements CantonLedgerTransport {
   readonly baseUrl: URL;
-  /** See CantonLedgerClientOptions.disclosureSource */
-  readonly disclosureSource: DisclosureSource | undefined;
-  /** See CantonLedgerClientOptions.instrumentDecimals */
-  readonly instrumentDecimals: Readonly<Record<string, number>>;
-  /** See CantonLedgerClientOptions.readAs */
-  readonly readAs: readonly string[] | undefined;
-  /** See CantonLedgerClientOptions.corePackageIds */
-  readonly corePackageIds: CorePackageIds | undefined;
   private readonly tokenProvider: TokenProvider | undefined;
   private readonly fetchFunction: FetchFunction | undefined;
-  private readonly bounds: HttpBounds;
-  private readonly submitBounds: HttpBounds;
 
-  constructor(options: CantonLedgerClientOptions) {
+  constructor(options: HttpLedgerClientOptions) {
     const baseUrl = new URL(options.baseUrl);
     if (baseUrl.protocol !== "http:" && baseUrl.protocol !== "https:")
       throw new Error(`The JSON Ledger API URL must be http or https, got ${baseUrl.protocol}`);
@@ -591,35 +592,16 @@ export class CantonLedgerClient {
     // Keep a path prefix such as https://host/api/json-api: relative paths append to it.
     if (!baseUrl.pathname.endsWith("/")) baseUrl.pathname = `${baseUrl.pathname}/`;
     this.baseUrl = baseUrl;
-    this.disclosureSource = options.disclosureSource;
-    const instrumentDecimals: Record<string, number> = {};
-    for (const [instrument, decimals] of Object.entries(options.instrumentDecimals ?? {}))
-      instrumentDecimals[instrument] = checkInstrumentDecimals(decimals, instrument);
-    this.instrumentDecimals = Object.freeze(instrumentDecimals);
-    if (options.readAs !== undefined && options.readAs.length === 0)
-      throw new Error("readAs is empty; leave it out to read for any party");
-    this.readAs = options.readAs
-      ? Object.freeze(options.readAs.map((party) => parseCantonPartyId(party)))
-      : undefined;
-    this.corePackageIds = options.corePackageIds;
     this.tokenProvider = options.tokenProvider;
     this.fetchFunction = options.fetch;
-    this.bounds = options.bounds ?? DEFAULT_HTTP_BOUNDS;
-    this.submitBounds = {
-      ...this.bounds,
-      timeoutMs: options.submitTimeoutMs ?? LEDGER_SUBMIT_TIMEOUT_MS,
-    };
   }
 
-  /** One request; after a 401, one retry with a refreshed token */
-  async request(
+  async send(
     method: "GET" | "POST",
     ledgerPath: string,
-    body?: unknown,
-    bounds: HttpBounds = this.bounds,
+    body: unknown,
+    bounds: HttpBounds,
   ): Promise<unknown> {
-    if (!ledgerPath.startsWith("/v2/"))
-      throw new Error(`Not a JSON Ledger API v2 path: ${ledgerPath}`);
     const url = new URL(ledgerPath.slice(1), this.baseUrl).href;
     for (let attempt = 1; attempt <= LEDGER_REQUEST_MAX_ATTEMPTS; attempt++) {
       const headers: Record<string, string> = {};
@@ -652,6 +634,233 @@ export class CantonLedgerClient {
       return response.json;
     }
     throw new Error(`${method} ${ledgerPath}: no attempt left`);
+  }
+}
+
+/** The routes a wallet-backed client sends; each is a read */
+export const WALLET_LEDGER_READ_ROUTES: ReadonlySet<string> = new Set([
+  "GET /v2/state/ledger-end",
+  "GET /v2/state/connected-synchronizers",
+  "POST /v2/state/active-contracts",
+  "POST /v2/updates/update-by-id",
+]);
+
+// The HTTP status of each gRPC status code (the grpc-gateway mapping); the JSON Ledger API answers
+// with the same statuses.
+const HTTP_STATUS_OF_GRPC_CODE: Readonly<Record<number, number>> = {
+  1: 499,
+  2: 500,
+  3: 400,
+  4: 504,
+  5: 404,
+  6: 409,
+  7: 403,
+  8: 429,
+  9: 400,
+  10: 409,
+  11: 400,
+  12: 501,
+  13: 500,
+  14: 503,
+  15: 500,
+  16: 401,
+};
+const HTTP_STATUS_OF_UNKNOWN_GRPC_CODE = 500;
+
+/** The JsCantonError fields that a wallet forwards in the data of a JSON-RPC error */
+interface ForwardedLedgerErrorBody {
+  code: string;
+  cause: unknown;
+  grpcCodeValue?: unknown;
+}
+
+function forwardedLedgerErrorBody(data: unknown): ForwardedLedgerErrorBody | undefined {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const body = data as Record<string, unknown>;
+  if (typeof body["code"] !== "string" || !("cause" in body)) return undefined;
+  return body as unknown as ForwardedLedgerErrorBody;
+}
+
+/**
+ * A ledger error that the wallet forwarded: the data of its JSON-RPC error is the JsCantonError
+ * that the JSON Ledger API would have answered. `status` is the HTTP status of its gRPC code, so
+ * isDefiniteLedgerRejection, isInactiveContractError and isDuplicateCommandError classify it as
+ * an HTTP answer. The cause is the CantonWalletRequestError.
+ */
+export class CantonWalletLedgerError extends CantonLedgerError {
+  constructor(
+    method: string,
+    path: string,
+    walletError: CantonWalletRequestError,
+    body: ForwardedLedgerErrorBody,
+  ) {
+    const status =
+      HTTP_STATUS_OF_GRPC_CODE[Number(body.grpcCodeValue)] ?? HTTP_STATUS_OF_UNKNOWN_GRPC_CODE;
+    super(method, path, status, JSON.stringify(body), body, { cause: walletError });
+    this.name = "CantonWalletLedgerError";
+    this.message = `${method} ${path} through the wallet failed: ${body.code}: ${errorBodyExcerpt(
+      String(body.cause),
+    )}`;
+  }
+}
+
+/** The ledger error that a failed wallet request carries; undefined for any other wallet failure */
+export function ledgerErrorOfWalletFailure(
+  method: string,
+  path: string,
+  walletError: CantonWalletRequestError,
+): CantonWalletLedgerError | undefined {
+  const body = forwardedLedgerErrorBody(walletError.data);
+  return body ? new CantonWalletLedgerError(method, path, walletError, body) : undefined;
+}
+
+/** Older wallets return the response body as JSON text in `response`; newer ones return the JSON */
+function unwrapWalletLedgerResponse(response: unknown, what: string): unknown {
+  if (typeof response !== "object" || response === null || Array.isArray(response)) return response;
+  const fields = Object.keys(response);
+  const text = (response as Record<string, unknown>)["response"];
+  if (fields.length !== 1 || typeof text !== "string") return response;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${what}: the wallet returned a response text that is not JSON`);
+  }
+}
+
+/**
+ * Throws when the serialized JSON of a response is longer than maxBytes. The response is already
+ * in memory; the length counts UTF-16 code units.
+ */
+function checkSerializedResponseLength(response: unknown, maxBytes: number, what: string): void {
+  const serialized = JSON.stringify(response);
+  if (serialized === undefined) throw new Error(`${what}: the wallet answer is not JSON`);
+  if (serialized.length > maxBytes)
+    throw new Error(`${what}: the wallet answer is longer than ${maxBytes} characters`);
+}
+
+/** Read requests through the ledgerApi method of a CIP-0103 wallet */
+export class WalletLedgerTransport implements CantonLedgerTransport {
+  constructor(private readonly walletProvider: CantonWalletProvider) {}
+
+  async send(
+    method: "GET" | "POST",
+    ledgerPath: string,
+    body: unknown,
+    bounds: HttpBounds,
+  ): Promise<unknown> {
+    const [resource, queryText] = ledgerPath.split("?", 2) as [string, string | undefined];
+    if (!WALLET_LEDGER_READ_ROUTES.has(`${method} ${resource}`))
+      throw new Error(
+        `The wallet ledger transport sends read routes only; ${method} ${resource} is not one`,
+      );
+    const query = Object.fromEntries(new URLSearchParams(queryText ?? ""));
+    const params = {
+      requestMethod: method === "GET" ? "get" : "post",
+      resource,
+      ...(body === undefined ? {} : { body }),
+      ...(Object.keys(query).length === 0 ? {} : { query }),
+    };
+    let response: unknown;
+    try {
+      response = await requestFromWallet(
+        this.walletProvider,
+        "ledgerApi",
+        params,
+        bounds.timeoutMs,
+      );
+    } catch (err) {
+      if (err instanceof CantonWalletRequestError)
+        throw ledgerErrorOfWalletFailure(method, resource, err) ?? err;
+      throw err;
+    }
+    checkSerializedResponseLength(response, bounds.maxBytes, `${method} ${resource}`);
+    return unwrapWalletLedgerResponse(response, `${method} ${resource}`);
+  }
+}
+
+/** Checks a token decimals value: an integer from 0 to the 10 decimals of a Daml Decimal */
+export function checkInstrumentDecimals(decimals: number, what: string): number {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > DAML_DECIMAL_SCALE)
+    throw new Error(
+      `${what}: token decimals must be an integer from 0 to ${DAML_DECIMAL_SCALE}, got ${decimals}`,
+    );
+  return decimals;
+}
+
+/** JSON Ledger API v2 client */
+export class CantonLedgerClient {
+  /** See CantonLedgerClientOptions.disclosureSource */
+  readonly disclosureSource: DisclosureSource | undefined;
+  /** See CantonLedgerClientOptions.instrumentDecimals */
+  readonly instrumentDecimals: Readonly<Record<string, number>>;
+  /** See CantonLedgerClientOptions.readAs */
+  readonly readAs: readonly string[] | undefined;
+  /** See CantonLedgerClientOptions.corePackageIds */
+  readonly corePackageIds: CorePackageIds | undefined;
+  /**
+   * Base URL of the JSON Ledger API: an own, enumerable property of an HTTP client, as before the
+   * wallet transport. A wallet-backed client has none: reading it throws, and it is not
+   * enumerable there, so a spread or Object.keys of the client does not read it.
+   */
+  declare readonly baseUrl: URL;
+  /** See CantonLedgerClientSharedOptions.cantonCoinInstrument */
+  readonly cantonCoinInstrument: CantonInstrumentId | undefined;
+  private readonly transport: CantonLedgerTransport;
+  private readonly bounds: HttpBounds;
+  private readonly submitBounds: HttpBounds;
+
+  constructor(options: CantonLedgerClientOptions) {
+    if (options.walletProvider !== undefined && options.baseUrl !== undefined)
+      throw new Error("A ledger client takes a baseUrl or a walletProvider, not both");
+    if (options.walletProvider !== undefined) {
+      if (options.readAs === undefined)
+        throw new Error(
+          "A wallet-backed ledger client needs readAs (the wallet's party): a wallet reads as its own party only",
+        );
+      this.transport = new WalletLedgerTransport(options.walletProvider);
+      Object.defineProperty(this, "baseUrl", {
+        get(): never {
+          throw new Error("A wallet-backed ledger client has no JSON Ledger API URL");
+        },
+        enumerable: false,
+      });
+    } else if (options.baseUrl !== undefined) {
+      const transport = new HttpLedgerTransport(options as HttpLedgerClientOptions);
+      this.transport = transport;
+      Object.defineProperty(this, "baseUrl", { value: transport.baseUrl, enumerable: true });
+    } else throw new Error("A ledger client needs a baseUrl or a walletProvider");
+    this.disclosureSource = options.disclosureSource;
+    const instrumentDecimals: Record<string, number> = {};
+    for (const [instrument, decimals] of Object.entries(options.instrumentDecimals ?? {}))
+      instrumentDecimals[instrument] = checkInstrumentDecimals(decimals, instrument);
+    this.instrumentDecimals = Object.freeze(instrumentDecimals);
+    if (options.readAs !== undefined && options.readAs.length === 0)
+      throw new Error("readAs is empty; leave it out to read for any party");
+    this.readAs = options.readAs
+      ? Object.freeze(options.readAs.map((party) => parseCantonPartyId(party)))
+      : undefined;
+    this.corePackageIds = options.corePackageIds;
+    this.cantonCoinInstrument =
+      options.cantonCoinInstrument === undefined
+        ? undefined
+        : new CantonAddress(options.cantonCoinInstrument).toInstrument();
+    this.bounds = options.bounds ?? DEFAULT_HTTP_BOUNDS;
+    this.submitBounds = {
+      ...this.bounds,
+      timeoutMs: options.submitTimeoutMs ?? LEDGER_SUBMIT_TIMEOUT_MS,
+    };
+  }
+
+  /** One request through the transport */
+  async request(
+    method: "GET" | "POST",
+    ledgerPath: string,
+    body?: unknown,
+    bounds: HttpBounds = this.bounds,
+  ): Promise<unknown> {
+    if (!ledgerPath.startsWith("/v2/"))
+      throw new Error(`Not a JSON Ledger API v2 path: ${ledgerPath}`);
+    return this.transport.send(method, ledgerPath, body, bounds);
   }
 
   /** GET /v2/state/ledger-end: the participant's ledger end offset */

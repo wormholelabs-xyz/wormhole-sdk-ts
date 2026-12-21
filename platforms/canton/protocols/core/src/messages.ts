@@ -68,14 +68,63 @@ function fieldOf(value: unknown, field: string): unknown {
 }
 
 /**
+ * The CreatedEvents of a transaction by contract id. A contract id with more than one
+ * CreatedEvent maps to null, as in the watcher (createdEventsByContractID).
+ */
+function createdEventsByContractId(events: readonly unknown[]): Map<string, unknown> {
+  const created = new Map<string, unknown>();
+  for (const event of events) {
+    const createdEvent = fieldOf(event, "CreatedEvent");
+    if (typeof createdEvent !== "object" || createdEvent === null) continue;
+    const contractId = fieldOf(createdEvent, "contractId");
+    if (typeof contractId !== "string") continue;
+    created.set(contractId, created.has(contractId) ? null : createdEvent);
+  }
+  return created;
+}
+
+/**
+ * Why the guardians drop a publish on an Emitter that the same transaction created, or undefined
+ * when they accept it (the watcher's readPartySignsExercisedEmitter): the CreatedEvent must be an
+ * Emitter of the package that executes the publish, signed by guardianGovernance.
+ */
+function createdEmitterProblem(
+  createdEvent: unknown,
+  executingPackageId: string,
+  guardianGovernance: string,
+): string | undefined {
+  if (createdEvent === null) return "the transaction creates its contract id more than once";
+  const templateId = fieldOf(createdEvent, "templateId");
+  if (typeof templateId !== "string") return "its CreatedEvent has no template id";
+  let created: ReturnType<typeof parseCantonTemplateId>;
+  try {
+    created = parseCantonTemplateId(templateId);
+  } catch {
+    return `its CreatedEvent has the template id ${templateId.slice(0, 128)}`;
+  }
+  if (`${created.moduleName}:${created.entityName}` !== CORE_TEMPLATES.Emitter)
+    return `the transaction creates the contract as ${created.moduleName}:${created.entityName}`;
+  if (created.packageId !== executingPackageId)
+    return `the transaction creates the Emitter under package ${created.packageId}, and package ${executingPackageId} executes the publish`;
+  const signatories = fieldOf(createdEvent, "signatories");
+  if (!Array.isArray(signatories) || !signatories.includes(guardianGovernance))
+    return `guardianGovernance ${guardianGovernance} is not a signatory of the Emitter that the transaction creates`;
+  return undefined;
+}
+
+/**
  * The Wormhole messages of a ledger-effects transaction. The JSON Ledger API lists every event
  * of the tree in one flat list, so a PublishMessage nested in another exercise (an NTT Transfer)
  * is found like a top-level one. As the watcher does, an exercise counts when it is a consuming
  * PublishMessage on Wormhole.Core.State:Emitter, executed by a pinned package, whose result's
  * registrar is guardianGovernance. Pinned package plus registrar also covers the watcher's
- * signatory check: the pinned Emitter template is signed by its guardianGovernance, which is the
- * registrar. A publish under the retiring package also needs a record time before the deadline
- * (`filter.retiring`). Every other PublishMessage exercise is listed in `dropped` with the reason.
+ * signatory check of an Emitter that existed before the transaction: the pinned Emitter template
+ * is signed by its guardianGovernance, which is the registrar. For an Emitter that the same
+ * transaction created, the watcher checks the CreatedEvent, and so does this function when the
+ * reader sees it: the same package must create the Emitter and execute the publish, and
+ * guardianGovernance must be a signatory. A publish under the retiring package also needs a
+ * record time before the deadline (`filter.retiring`). Every other PublishMessage exercise is
+ * listed in `dropped` with the reason.
  */
 export function extractPublishedMessages(
   events: readonly unknown[],
@@ -87,6 +136,7 @@ export function extractPublishedMessages(
     );
   const messages: PublishedMessage[] = [];
   const dropped: string[] = [];
+  const createdEvents = createdEventsByContractId(events);
   for (const event of events) {
     const exercised = fieldOf(event, "ExercisedEvent");
     if (typeof exercised !== "object" || exercised === null) continue;
@@ -110,6 +160,18 @@ export function extractPublishedMessages(
     if (fieldOf(exercised, "consuming") !== true) {
       dropped.push(`node ${nodeId} is not a consuming exercise`);
       continue;
+    }
+    const contractId = fieldOf(exercised, "contractId");
+    if (typeof contractId === "string" && createdEvents.has(contractId)) {
+      const problem = createdEmitterProblem(
+        createdEvents.get(contractId),
+        packageId,
+        filter.guardianGovernance,
+      );
+      if (problem !== undefined) {
+        dropped.push(`node ${nodeId} publishes on an Emitter of this transaction: ${problem}`);
+        continue;
+      }
     }
     const message = decodePublishMessageResult(fieldOf(exercised, "exerciseResult"));
     if (message.registrar !== filter.guardianGovernance) {
