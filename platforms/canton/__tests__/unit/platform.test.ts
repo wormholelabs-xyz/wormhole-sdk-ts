@@ -142,7 +142,7 @@ describe("CantonPlatform", () => {
     ).toThrow(/1 to 16 disclosure sources, got 0/);
   });
 
-  it("fails closed without the guardianGovernance party or a pinned package for the URL source", () => {
+  it("fails closed without the guardianGovernance party for the URL source", () => {
     const options = { coreDisclosureServiceUrl: "https://disclosure.test" };
     expect(() =>
       new CantonPlatform("Devnet", configWith("https://p"), options).disclosureSource(),
@@ -156,9 +156,10 @@ describe("CantonPlatform", () => {
         options,
       ).disclosureSource(),
     ).toThrow(/Invalid Canton party id/);
+    // Mainnet has a pinned wormhole-core package, so the URL source builds.
     expect(() =>
       new CantonPlatform("Mainnet", configWithCoreBridge("https://p"), options).disclosureSource(),
-    ).toThrow(/No wormhole-core package id is known for Canton Mainnet/);
+    ).not.toThrow();
     expect(() =>
       new CantonPlatform("Devnet", configWith("https://p"), options).getRpc("Canton"),
     ).toThrow(/No guardianGovernance party/);
